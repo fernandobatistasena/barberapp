@@ -1,0 +1,99 @@
+export interface DayHours {
+  day: string;
+  open: boolean;
+  start: string;
+  end: string;
+  lunchStart: string;
+  lunchEnd: string;
+}
+
+export interface ShopSettings {
+  name: string;
+  slogan: string;
+  phone: string;
+  logo: string;
+  cep: string;
+  street: string;
+  number: string;
+  neighborhood: string;
+  city: string;
+  state: string;
+  mapsUrl: string;
+  adminUser: string;
+  adminPass: string;
+  hours: DayHours[];
+}
+
+export interface ServiceItem {
+  id: string;
+  name: string;
+  price: number;
+  duration: number;
+  desc: string;
+}
+
+export interface BarberItem {
+  id: string;
+  name: string;
+  role: string;
+  commission: number;
+  active: boolean;
+}
+
+export interface ClientItem {
+  id: string;
+  name: string;
+  phone: string;
+  visits: number;
+  lastVisit: string;
+}
+
+export type AppointmentStatus = 'Confirmado' | 'Em Atendimento' | 'Concluído' | 'Cancelado';
+export type PaymentMethod = 'Pix' | 'Cartão' | 'Dinheiro';
+
+export interface AppointmentItem {
+  id: string;
+  clientId: string;
+  clientName: string;
+  clientPhone: string;
+  serviceId: string;
+  serviceName: string;
+  price: number;
+  barberId: string;
+  barberName: string;
+  date: string;
+  time: string;
+  notes?: string;
+  status: AppointmentStatus;
+  payment: PaymentMethod;
+}
+
+export interface AppState {
+  settings: ShopSettings;
+  services: ServiceItem[];
+  barbers: BarberItem[];
+  clients: ClientItem[];
+  appointments: AppointmentItem[];
+}
+
+export interface BookingDraft {
+  service: ServiceItem | null;
+  barber: BarberItem | null;
+  date: string;
+  time: string | null;
+}
+
+export type AdminTab =
+  | 'dashboard'
+  | 'agenda'
+  | 'servicos'
+  | 'equipe'
+  | 'clientes'
+  | 'financeiro'
+  | 'configuracoes';
+
+export interface ToastMessage {
+  id: string;
+  message: string;
+  type: 'success' | 'error';
+}

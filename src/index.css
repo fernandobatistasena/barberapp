@@ -1,0 +1,62 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", sans-serif;
+  --font-display: "Cinzel", serif;
+  --color-obsidian: #0B0C0E;
+  --color-charcoal: #13151A;
+  --color-graphite: #1B1E26;
+  --color-gold-400: #FBBF24;
+  --color-gold-500: #D97706;
+  --color-gold-600: #B45309;
+}
+
+body {
+  background-color: #0B0C0E;
+  color: #F3F4F6;
+  font-family: "Plus Jakarta Sans", sans-serif;
+  overflow-x: hidden;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #13151A;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2D313E;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #D97706;
+}
+
+.gold-gradient {
+  background: linear-gradient(135deg, #F59E0B 0%, #B45309 100%);
+}
+
+.card-surface {
+  background: #13151A;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.fade-in {
+  animation: fadeIn 0.25s ease-out;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

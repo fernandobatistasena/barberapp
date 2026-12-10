@@ -578,6 +578,48 @@ export default function App() {
     showToast(`Baixa confirmada! ${formatBRL(exp.amount)} debitado de ${acc.name}.`);
   };
 
+  const handleRevertExpense = (expenseId: string) => {
+    const exp = state.expenses.find((e) => e.id === expenseId);
+    if (!exp || exp.status !== 'Pago') return;
+    const acc = exp.bankAccountId
+      ? state.bankAccounts.find((b) => b.id === exp.bankAccountId)
+      : undefined;
+
+    updateState((prev) => {
+      const targetExp = prev.expenses.find((e) => e.id === expenseId);
+      if (!targetExp || targetExp.status !== 'Pago') return prev;
+      return {
+        ...prev,
+        expenses: prev.expenses.map((e) =>
+          e.id === expenseId
+            ? {
+                ...e,
+                status: 'Pendente',
+                paidDate: undefined,
+                bankAccountId: undefined,
+                bankAccountName: undefined,
+              }
+            : e
+        ),
+        bankAccounts: targetExp.bankAccountId
+          ? prev.bankAccounts.map((b) =>
+              b.id === targetExp.bankAccountId
+                ? { ...b, balance: roundCurrency(Number(b.balance) + Number(targetExp.amount)) }
+                : b
+            )
+          : prev.bankAccounts,
+      };
+    });
+
+    if (acc) {
+      showToast(
+        `Baixa estornada! ${formatBRL(exp.amount)} devolvido para ${acc.name} e a conta voltou para Pendente.`
+      );
+    } else {
+      showToast('Baixa estornada! A conta voltou para Pendente.');
+    }
+  };
+
   const handleDeleteExpense = (id: string) => {
     const exp = state.expenses.find((e) => e.id === id);
     const acc = exp?.bankAccountId
@@ -810,6 +852,7 @@ export default function App() {
           onDeleteBankAccount={handleDeleteBankAccount}
           onSaveExpense={handleSaveExpense}
           onPayExpense={handlePayExpense}
+          onRevertExpense={handleRevertExpense}
           onDeleteExpense={handleDeleteExpense}
           onSaveFinancialEntry={handleSaveFinancialEntry}
           onDeleteFinancialEntry={handleDeleteFinancialEntry}

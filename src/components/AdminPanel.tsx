@@ -64,6 +64,7 @@ interface AdminPanelProps {
     deductAccountId?: string;
   }) => void;
   onPayExpense: (expenseId: string, bankAccountId: string, paidDate: string) => void;
+  onRevertExpense: (expenseId: string) => void;
   onDeleteExpense: (id: string) => void;
   onSaveFinancialEntry: (entry: FinancialEntryItem, isEdit: boolean) => void;
   onDeleteFinancialEntry: (id: string) => void;
@@ -114,6 +115,7 @@ export function AdminPanel({
   onDeleteBankAccount,
   onSaveExpense,
   onPayExpense,
+  onRevertExpense,
   onDeleteExpense,
   onSaveFinancialEntry,
   onDeleteFinancialEntry,
@@ -1575,11 +1577,19 @@ export function AdminPanel({
                                 <>
                                   <button
                                     type="button"
+                                    onClick={() => onRevertExpense(item.sourceExpense.id)}
+                                    title="Estornar baixa e voltar para Pendente"
+                                    className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-400 hover:text-black text-xs font-semibold transition cursor-pointer"
+                                  >
+                                    <i className="fa-solid fa-rotate-left mr-1" /> Estornar
+                                  </button>
+                                  <button
+                                    type="button"
                                     onClick={() => {
                                       setEditingExpense(item.sourceExpense);
                                       setExpenseModalOpen(true);
                                     }}
-                                    title="Editar despesa"
+                                    title="Editar conta a pagar"
                                     className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
                                   >
                                     <i className="fa-solid fa-pen" />
@@ -1587,7 +1597,7 @@ export function AdminPanel({
                                   <button
                                     type="button"
                                     onClick={() => onDeleteExpense(item.sourceExpense.id)}
-                                    title="Excluir despesa e estornar saldo"
+                                    title="Excluir conta a pagar e estornar saldo"
                                     className="px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
                                   >
                                     <i className="fa-solid fa-trash" />
@@ -1749,13 +1759,22 @@ export function AdminPanel({
                               <span className="font-bold text-base text-white mr-1">
                                 {formatBRL(exp.amount)}
                               </span>
-                              {exp.status === 'Pendente' && (
+                              {exp.status === 'Pendente' ? (
                                 <button
                                   type="button"
                                   onClick={() => setPayingExpense(exp)}
                                   className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-400 hover:text-black text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
                                 >
                                   <i className="fa-solid fa-money-check-dollar" /> Dar Baixa
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onRevertExpense(exp.id)}
+                                  title="Estornar baixa e voltar para Pendente"
+                                  className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-400 hover:text-black text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
+                                >
+                                  <i className="fa-solid fa-rotate-left" /> Estornar
                                 </button>
                               )}
                               <button

@@ -444,6 +444,63 @@ export default function App() {
     showToast('Despesa removida.');
   };
 
+  const handleAddExpenseCategory = (name: string): boolean => {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      showToast('Informe o nome da categoria.', 'error');
+      return false;
+    }
+    const exists = state.expenseCategories.some(
+      (c) => c.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (exists) {
+      showToast('Essa categoria já está cadastrada.', 'error');
+      return false;
+    }
+    updateState((prev) => ({
+      ...prev,
+      expenseCategories: [...prev.expenseCategories, trimmed],
+    }));
+    showToast('Categoria incluída com sucesso!');
+    return true;
+  };
+
+  const handleEditExpenseCategory = (oldName: string, newName: string): boolean => {
+    const trimmed = newName.trim();
+    if (!trimmed) {
+      showToast('Informe o nome da categoria.', 'error');
+      return false;
+    }
+    const duplicate = state.expenseCategories.some(
+      (c) => c !== oldName && c.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (duplicate) {
+      showToast('Já existe outra categoria com esse nome.', 'error');
+      return false;
+    }
+    updateState((prev) => ({
+      ...prev,
+      expenseCategories: prev.expenseCategories.map((c) => (c === oldName ? trimmed : c)),
+      expenses: prev.expenses.map((e) =>
+        e.category === oldName ? { ...e, category: trimmed } : e
+      ),
+    }));
+    showToast('Categoria alterada com sucesso!');
+    return true;
+  };
+
+  const handleDeleteExpenseCategory = (name: string) => {
+    if (state.expenseCategories.length <= 1) {
+      showToast('É necessário manter pelo menos uma categoria cadastrada.', 'error');
+      return;
+    }
+    updateState((prev) => ({
+      ...prev,
+      expenseCategories: prev.expenseCategories.filter((c) => c !== name),
+    }));
+    showToast('Categoria excluída.');
+  };
+
   const handleSaveSettings = (settings: ShopSettings) => {
     updateState((prev) => ({ ...prev, settings }));
     showToast('Configurações da barbearia salvas!');
@@ -478,6 +535,9 @@ export default function App() {
           onSaveExpense={handleSaveExpense}
           onPayExpense={handlePayExpense}
           onDeleteExpense={handleDeleteExpense}
+          onAddExpenseCategory={handleAddExpenseCategory}
+          onEditExpenseCategory={handleEditExpenseCategory}
+          onDeleteExpenseCategory={handleDeleteExpenseCategory}
           onSaveSettings={handleSaveSettings}
           onShowToast={showToast}
         />

@@ -19,6 +19,8 @@ import {
   CompleteAppointmentModal,
   DeleteBarberModal,
   DeleteClientModal,
+  ExpenseCategoriesManagerModal,
+  ExpenseCategoryModal,
   ExpenseModal,
   NewBookingModal,
   PayExpenseModal,
@@ -59,6 +61,9 @@ interface AdminPanelProps {
   }) => void;
   onPayExpense: (expenseId: string, bankAccountId: string, paidDate: string) => void;
   onDeleteExpense: (id: string) => void;
+  onAddExpenseCategory: (name: string) => boolean;
+  onEditExpenseCategory: (oldName: string, newName: string) => boolean;
+  onDeleteExpenseCategory: (name: string) => void;
   onSaveSettings: (settings: ShopSettings) => void;
   onShowToast: (msg: string, type?: 'success' | 'error') => void;
 }
@@ -83,7 +88,7 @@ const NAV_ITEMS: { id: AdminTab; icon: string; label: string }[] = [
   { id: 'configuracoes', icon: 'fa-gear', label: 'Configurações' },
 ];
 
-type FinanceSubTab = 'resumo' | 'despesas' | 'contas';
+type FinanceSubTab = 'resumo' | 'despesas' | 'contas' | 'categorias';
 
 export function AdminPanel({
   state,
@@ -103,6 +108,9 @@ export function AdminPanel({
   onSaveExpense,
   onPayExpense,
   onDeleteExpense,
+  onAddExpenseCategory,
+  onEditExpenseCategory,
+  onDeleteExpenseCategory,
   onSaveSettings,
   onShowToast,
 }: AdminPanelProps) {
@@ -139,6 +147,9 @@ export function AdminPanel({
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<ExpenseItem | null>(null);
   const [payingExpense, setPayingExpense] = useState<ExpenseItem | null>(null);
+  const [categoryModalOpen, setCategoryModalOpen] = useState(false);
+  const [editingCategory, setEditingCategory] = useState<string | null>(null);
+  const [manageCategoriesModalOpen, setManageCategoriesModalOpen] = useState(false);
 
   // Settings form state
   const [settingsForm, setSettingsForm] = useState<ShopSettings>(() =>
@@ -987,6 +998,17 @@ export function AdminPanel({
                   >
                     <i className="fa-solid fa-building-columns" /> Contas Bancárias
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setFinanceSubTab('categorias')}
+                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-2 ${
+                      financeSubTab === 'categorias'
+                        ? 'gold-gradient text-black'
+                        : 'bg-[#13151A] text-gray-300 hover:text-white border border-white/10'
+                    }`}
+                  >
+                    <i className="fa-solid fa-tags" /> Categorias
+                  </button>
                 </div>
 
                 {financeSubTab === 'despesas' && (
@@ -1012,6 +1034,19 @@ export function AdminPanel({
                     className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer"
                   >
                     <i className="fa-solid fa-plus" /> Nova Conta Bancária
+                  </button>
+                )}
+
+                {financeSubTab === 'categorias' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingCategory(null);
+                      setCategoryModalOpen(true);
+                    }}
+                    className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer"
+                  >
+                    <i className="fa-solid fa-plus" /> Nova Categoria
                   </button>
                 )}
               </div>
@@ -1180,13 +1215,11 @@ export function AdminPanel({
                       className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
                     >
                       <option value="all">Todas as Categorias</option>
-                      <option value="Aluguel">Aluguel</option>
-                      <option value="Energia / Água / Internet">Energia / Água / Internet</option>
-                      <option value="Produtos / Estoque">Produtos / Estoque</option>
-                      <option value="Manutenção">Manutenção</option>
-                      <option value="Impostos">Impostos</option>
-                      <option value="Comissões / Pessoal">Comissões / Pessoal</option>
-                      <option value="Outros">Outros</option>
+                      {state.expenseCategories.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
                     </select>
                   </div>
 
@@ -1362,6 +1395,54 @@ export function AdminPanel({
                       ))}
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* SUB-ABA 4: CATEGORIAS DE DESPESAS */}
+              {financeSubTab === 'categorias' && (
+                <div className="space-y-5 fade-in">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {state.expenseCategories.map((cat) => {
+                      const usageCount = state.expenses.filter((e) => e.category === cat).length;
+                      return (
+                        <div
+                          key={cat}
+                          className="card-surface rounded-2xl p-5 flex flex-col justify-between gap-4"
+                        >
+                          <div className="flex items-center gap-3.5">
+                            <div className="w-11 h-11 rounded-xl gold-gradient text-black flex items-center justify-center text-base shrink-0">
+                              <i className="fa-solid fa-tags" />
+                            </div>
+                            <div className="min-w-0">
+                              <h4 className="font-bold text-white truncate">{cat}</h4>
+                              <p className="text-xs text-gray-400">
+                                {usageCount} despesa(s) vinculada(s)
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCategory(cat);
+                                setCategoryModalOpen(true);
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                            >
+                              <i className="fa-solid fa-pen mr-1" /> Alterar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteExpenseCategory(cat)}
+                              className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
+                            >
+                              <i className="fa-solid fa-trash mr-1" /> Excluir
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
@@ -1781,11 +1862,31 @@ export function AdminPanel({
         isOpen={expenseModalOpen}
         editingExpense={editingExpense}
         bankAccounts={state.bankAccounts}
+        categories={state.expenseCategories}
         onClose={() => setExpenseModalOpen(false)}
+        onOpenCategoryManager={() => setManageCategoriesModalOpen(true)}
         onSave={(data) => {
           onSaveExpense(data);
           setExpenseModalOpen(false);
         }}
+      />
+
+      <ExpenseCategoryModal
+        isOpen={categoryModalOpen}
+        editingCategory={editingCategory}
+        onClose={() => setCategoryModalOpen(false)}
+        onSave={(newName, oldName) =>
+          oldName ? onEditExpenseCategory(oldName, newName) : onAddExpenseCategory(newName)
+        }
+      />
+
+      <ExpenseCategoriesManagerModal
+        isOpen={manageCategoriesModalOpen}
+        categories={state.expenseCategories}
+        onClose={() => setManageCategoriesModalOpen(false)}
+        onAddCategory={onAddExpenseCategory}
+        onEditCategory={onEditExpenseCategory}
+        onDeleteCategory={onDeleteExpenseCategory}
       />
 
       <PayExpenseModal

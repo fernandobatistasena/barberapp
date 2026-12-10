@@ -90,14 +90,7 @@ export interface BankAccountItem {
   balance: number;
 }
 
-export type ExpenseCategory =
-  | 'Aluguel'
-  | 'Energia / Água / Internet'
-  | 'Produtos / Estoque'
-  | 'Manutenção'
-  | 'Impostos'
-  | 'Comissões / Pessoal'
-  | 'Outros';
+export type ExpenseCategory = string;
 
 export type ExpenseStatus = 'Pendente' | 'Pago';
 
@@ -122,6 +115,7 @@ export interface AppState {
   appointments: AppointmentItem[];
   bankAccounts: BankAccountItem[];
   expenses: ExpenseItem[];
+  expenseCategories: string[];
 }
 
 export interface BookingDraft {

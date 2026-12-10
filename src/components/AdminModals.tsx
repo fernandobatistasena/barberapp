@@ -19,16 +19,6 @@ const PAYMENT_OPTIONS: { value: PaymentMethod; label: string; icon: string }[] =
   { value: 'Dinheiro', label: 'Dinheiro', icon: 'fa-money-bill-wave' },
 ];
 
-const EXPENSE_CATEGORIES: ExpenseCategory[] = [
-  'Aluguel',
-  'Energia / Água / Internet',
-  'Produtos / Estoque',
-  'Manutenção',
-  'Impostos',
-  'Comissões / Pessoal',
-  'Outros',
-];
-
 const ACCOUNT_TYPES: BankAccountType[] = [
   'Conta Corrente',
   'Dinheiro / Caixa',
@@ -524,7 +514,9 @@ interface ExpenseModalProps {
   isOpen: boolean;
   editingExpense: ExpenseItem | null;
   bankAccounts: BankAccountItem[];
+  categories: string[];
   onClose: () => void;
+  onOpenCategoryManager?: () => void;
   onSave: (data: {
     expenses: ExpenseItem[];
     isEdit: boolean;
@@ -547,11 +539,14 @@ export function ExpenseModal({
   isOpen,
   editingExpense,
   bankAccounts,
+  categories,
   onClose,
+  onOpenCategoryManager,
   onSave,
 }: ExpenseModalProps) {
+  const defaultCategory = categories[categories.length - 1] || categories[0] || 'Outros';
   const [description, setDescription] = useState('');
-  const [category, setCategory] = useState<ExpenseCategory>('Outros');
+  const [category, setCategory] = useState<ExpenseCategory>(defaultCategory);
   const [amount, setAmount] = useState('');
   const [dueDate, setDueDate] = useState(getTodayStr());
   const [installments, setInstallments] = useState('1');
@@ -562,7 +557,7 @@ export function ExpenseModal({
   useEffect(() => {
     if (isOpen) {
       setDescription(editingExpense ? editingExpense.description : '');
-      setCategory(editingExpense ? editingExpense.category : 'Outros');
+      setCategory(editingExpense ? editingExpense.category : defaultCategory);
       setAmount(editingExpense ? String(editingExpense.amount) : '');
       setDueDate(editingExpense ? editingExpense.dueDate : getTodayStr());
       setInstallments('1');
@@ -570,9 +565,20 @@ export function ExpenseModal({
       setMarkAsPaidNow(false);
       setBankAccountId(bankAccounts[0]?.id || '');
     }
-  }, [isOpen, editingExpense, bankAccounts]);
+  }, [isOpen, editingExpense, bankAccounts, defaultCategory]);
+
+  useEffect(() => {
+    if (isOpen && category && !categories.includes(category) && !editingExpense) {
+      setCategory(defaultCategory);
+    }
+  }, [categories, isOpen, category, defaultCategory, editingExpense]);
 
   if (!isOpen) return null;
+
+  const availableCategories =
+    editingExpense && !categories.includes(editingExpense.category)
+      ? [...categories, editingExpense.category]
+      : categories;
 
   const numericAmount = parseFloat(amount) || 0;
   const parsedInstallments = Math.max(1, Math.min(60, parseInt(installments, 10) || 1));
@@ -681,13 +687,24 @@ export function ExpenseModal({
             />
           </div>
           <div>
-            <label className="block text-xs text-gray-400 mb-1">Categoria *</label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs text-gray-400">Categoria *</label>
+              {onOpenCategoryManager && (
+                <button
+                  type="button"
+                  onClick={onOpenCategoryManager}
+                  className="text-[11px] text-amber-400 hover:underline font-medium flex items-center gap-1 cursor-pointer"
+                >
+                  <i className="fa-solid fa-tags" /> Gerenciar categorias
+                </button>
+              )}
+            </div>
             <select
               value={category}
               onChange={(e) => setCategory(e.target.value as ExpenseCategory)}
               className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
             >
-              {EXPENSE_CATEGORIES.map((c) => (
+              {availableCategories.map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
@@ -1358,3 +1375,241 @@ export function DeleteClientModal({
     </div>
   );
 }
+
+/* ========================================================================= */
+/* 10. MODAL CATEGORIA DE DESPESA (INCLUIR / EDITAR)                         */
+/* ========================================================================= */
+interface ExpenseCategoryModalProps {
+  isOpen: boolean;
+  editingCategory: string | null;
+  onClose: () => void;
+  onSave: (newName: string, oldName?: string) => boolean;
+}
+
+export function ExpenseCategoryModal({
+  isOpen,
+  editingCategory,
+  onClose,
+  onSave,
+}: ExpenseCategoryModalProps) {
+  const [name, setName] = useState('');
+
+  useEffect(() => {
+    if (isOpen) {
+      setName(editingCategory || '');
+    }
+  }, [isOpen, editingCategory]);
+
+  if (!isOpen) return null;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const ok = onSave(name.trim(), editingCategory || undefined);
+    if (ok) onClose();
+  };
+
+  return (
+    <div
+      id="modal-expense-category"
+      className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4">
+        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+          <h3 className="font-bold text-white">
+            {editingCategory ? 'Alterar Categoria' : 'Nova Categoria'}
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <i className="fa-solid fa-xmark" />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <div>
+            <label className="block text-xs text-gray-400 mb-1">Nome da Categoria *</label>
+            <input
+              type="text"
+              required
+              autoFocus
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Ex: Marketing, Equipamentos, Limpeza..."
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+          <button
+            type="submit"
+            className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
+          >
+            {editingCategory ? 'Salvar Alteração' : 'Incluir Categoria'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/* ========================================================================= */
+/* 11. MODAL GERENCIAR CATEGORIAS (ATALHO RÁPIDO SOBRE DESPESA)              */
+/* ========================================================================= */
+interface ExpenseCategoriesManagerModalProps {
+  isOpen: boolean;
+  categories: string[];
+  onClose: () => void;
+  onAddCategory: (name: string) => boolean;
+  onEditCategory: (oldName: string, newName: string) => boolean;
+  onDeleteCategory: (name: string) => void;
+}
+
+export function ExpenseCategoriesManagerModal({
+  isOpen,
+  categories,
+  onClose,
+  onAddCategory,
+  onEditCategory,
+  onDeleteCategory,
+}: ExpenseCategoriesManagerModalProps) {
+  const [newName, setNewName] = useState('');
+  const [editingTarget, setEditingTarget] = useState<string | null>(null);
+  const [editingValue, setEditingValue] = useState('');
+
+  useEffect(() => {
+    if (isOpen) {
+      setNewName('');
+      setEditingTarget(null);
+      setEditingValue('');
+    }
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  const handleAdd = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (onAddCategory(newName.trim())) {
+      setNewName('');
+    }
+  };
+
+  const handleConfirmEdit = (oldName: string) => {
+    if (onEditCategory(oldName, editingValue.trim())) {
+      setEditingTarget(null);
+      setEditingValue('');
+    }
+  };
+
+  return (
+    <div
+      id="modal-manage-categories"
+      className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4 border border-amber-500/30 fade-in">
+        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+          <div className="flex items-center gap-2">
+            <i className="fa-solid fa-tags text-amber-400" />
+            <h3 className="font-bold text-white">Cadastro de Categorias</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <i className="fa-solid fa-xmark" />
+          </button>
+        </div>
+
+        <form onSubmit={handleAdd} className="flex gap-2">
+          <input
+            type="text"
+            required
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="Nova categoria..."
+            className="flex-1 bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2 text-sm text-white"
+          />
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs cursor-pointer shrink-0"
+          >
+            <i className="fa-solid fa-plus mr-1" /> Incluir
+          </button>
+        </form>
+
+        <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
+          {categories.map((cat) => {
+            const isEditing = editingTarget === cat;
+            return (
+              <div
+                key={cat}
+                className="p-2.5 rounded-xl bg-[#0B0C0E] border border-white/10 flex items-center justify-between gap-2"
+              >
+                {isEditing ? (
+                  <div className="flex-1 flex items-center gap-2">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={editingValue}
+                      onChange={(e) => setEditingValue(e.target.value)}
+                      className="flex-1 bg-[#13151A] border border-amber-500/50 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmEdit(cat)}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-400 text-xs font-bold cursor-pointer"
+                    >
+                      <i className="fa-solid fa-check" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingTarget(null)}
+                      className="px-2.5 py-1.5 rounded-lg bg-white/10 text-gray-300 text-xs cursor-pointer"
+                    >
+                      <i className="fa-solid fa-xmark" />
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <span className="text-sm text-white font-medium truncate">{cat}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingTarget(cat);
+                          setEditingValue(cat);
+                        }}
+                        title="Alterar"
+                        className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                      >
+                        <i className="fa-solid fa-pen" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteCategory(cat)}
+                        title="Excluir"
+                        className="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
+                      >
+                        <i className="fa-solid fa-trash" />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="flex justify-end pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+          >
+            Fechar
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+

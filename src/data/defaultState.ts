@@ -80,6 +80,18 @@ export function getDefaultBankAccounts(): BankAccountItem[] {
   ];
 }
 
+export function getDefaultExpenseCategories(): string[] {
+  return [
+    'Aluguel',
+    'Energia / Água / Internet',
+    'Produtos / Estoque',
+    'Manutenção',
+    'Impostos',
+    'Comissões / Pessoal',
+    'Outros',
+  ];
+}
+
 export function getDefaultExpenses(todayStr: string): ExpenseItem[] {
   return [
     {
@@ -184,6 +196,7 @@ export function createDefaultState(): AppState {
     ],
     bankAccounts: getDefaultBankAccounts(),
     expenses: getDefaultExpenses(todayStr),
+    expenseCategories: getDefaultExpenseCategories(),
   };
 }
 
@@ -201,6 +214,10 @@ export function loadAppState(): AppState {
           ? parsed.bankAccounts
           : defaults.bankAccounts,
         expenses: Array.isArray(parsed.expenses) ? parsed.expenses : defaults.expenses,
+        expenseCategories:
+          Array.isArray(parsed.expenseCategories) && parsed.expenseCategories.length > 0
+            ? parsed.expenseCategories
+            : defaults.expenseCategories,
       };
     }
   } catch {

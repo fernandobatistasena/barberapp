@@ -76,16 +76,11 @@ export interface AppointmentItem {
   bankAccountName?: string;
 }
 
-export type BankAccountType =
-  | 'Dinheiro / Caixa'
-  | 'Conta Corrente'
-  | 'Poupança'
-  | 'Carteira Digital';
+export type BankAccountType = 'Conta Corrente' | 'Dinheiro / Caixa';
 
 export interface BankAccountItem {
   id: string;
   name: string;
-  bankName: string;
   type: BankAccountType;
   balance: number;
 }

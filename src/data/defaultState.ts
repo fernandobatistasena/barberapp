@@ -65,15 +65,13 @@ export function getDefaultBankAccounts(): BankAccountItem[] {
   return [
     {
       id: 'bk1',
-      name: 'Caixa da Barbearia (Espécie)',
-      bankName: 'Caixa Físico',
+      name: 'Caixa da Barbearia',
       type: 'Dinheiro / Caixa',
       balance: 250,
     },
     {
       id: 'bk2',
-      name: 'Conta Digital PJ (PIX / Cartões)',
-      bankName: 'Banco Inter',
+      name: 'Nubank',
       type: 'Conta Corrente',
       balance: 1480,
     },
@@ -176,7 +174,7 @@ export function createDefaultState(): AppState {
         status: 'Concluído',
         payment: 'PIX',
         bankAccountId: 'bk2',
-        bankAccountName: 'Conta Digital PJ (PIX / Cartões)',
+        bankAccountName: 'Nubank',
       },
       {
         id: 'a2',
@@ -211,7 +209,12 @@ export function loadAppState(): AppState {
         ...parsed,
         settings: { ...defaults.settings, ...(parsed.settings || {}) },
         bankAccounts: Array.isArray(parsed.bankAccounts)
-          ? parsed.bankAccounts
+          ? parsed.bankAccounts.map((acc) => ({
+              id: acc.id,
+              name: acc.name,
+              type: acc.type === 'Dinheiro / Caixa' ? 'Dinheiro / Caixa' : 'Conta Corrente',
+              balance: Number(acc.balance) || 0,
+            }))
           : defaults.bankAccounts,
         expenses: Array.isArray(parsed.expenses) ? parsed.expenses : defaults.expenses,
         expenseCategories:

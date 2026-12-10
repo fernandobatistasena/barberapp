@@ -1080,9 +1080,7 @@ export function AdminPanel({
                             >
                               <div>
                                 <p className="font-bold text-white text-sm">{acc.name}</p>
-                                <p className="text-xs text-gray-400">
-                                  {acc.bankName} • {acc.type}
-                                </p>
+                                <p className="text-xs text-gray-400">{acc.type}</p>
                               </div>
                               <span
                                 className={`font-bold text-sm ${
@@ -1329,8 +1327,8 @@ export function AdminPanel({
                 <div className="space-y-5 fade-in">
                   {state.bankAccounts.length === 0 ? (
                     <div className="card-surface rounded-2xl p-8 text-center text-sm text-gray-400">
-                      Nenhuma conta bancária cadastrada. Cadastre sua conta corrente, carteira
-                      digital ou caixa físico para controlar entradas e saídas.
+                      Nenhuma conta bancária cadastrada. Cadastre sua conta corrente ou caixa físico
+                      para controlar entradas e saídas.
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1352,9 +1350,7 @@ export function AdminPanel({
                               </div>
                               <div className="min-w-0">
                                 <h4 className="font-bold text-white truncate">{acc.name}</h4>
-                                <p className="text-xs text-gray-400 truncate">
-                                  {acc.bankName} • {acc.type}
-                                </p>
+                                <p className="text-xs text-gray-400 truncate">{acc.type}</p>
                               </div>
                             </div>
                           </div>

@@ -22,8 +22,6 @@ const PAYMENT_OPTIONS: { value: PaymentMethod; label: string; icon: string }[] =
 const ACCOUNT_TYPES: BankAccountType[] = [
   'Conta Corrente',
   'Dinheiro / Caixa',
-  'Poupança',
-  'Carteira Digital',
 ];
 
 /* ========================================================================= */
@@ -342,18 +340,37 @@ export function CompleteAppointmentModal({
                 </button>
               </div>
             ) : (
-              <select
-                required
-                value={bankAccountId}
-                onChange={(e) => setBankAccountId(e.target.value)}
-                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-              >
-                {bankAccounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.name} ({acc.bankName}) — Saldo: {formatBRL(acc.balance)}
-                  </option>
-                ))}
-              </select>
+              <div className="space-y-2 max-h-48 overflow-y-auto pr-0.5">
+                {bankAccounts.map((acc) => {
+                  const selected = bankAccountId === acc.id;
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() => setBankAccountId(acc.id)}
+                      className={`w-full p-3 rounded-xl border text-left flex items-center justify-between gap-3 transition cursor-pointer ${
+                        selected
+                          ? 'bg-amber-500/20 border-amber-500 text-white'
+                          : 'bg-[#0B0C0E] border-white/15 text-gray-300 hover:border-white/30'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <i
+                          className={`fa-solid ${
+                            acc.type === 'Dinheiro / Caixa'
+                              ? 'fa-cash-register'
+                              : 'fa-building-columns'
+                          } text-sm ${selected ? 'text-amber-400' : 'text-gray-400'}`}
+                        />
+                        <span className="font-bold text-sm truncate">{acc.name}</span>
+                      </div>
+                      <span className="text-xs text-gray-400 shrink-0">
+                        Saldo: <strong className="text-emerald-400">{formatBRL(acc.balance)}</strong>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
 
@@ -396,15 +413,17 @@ export function BankAccountModal({
   onSave,
 }: BankAccountModalProps) {
   const [name, setName] = useState('');
-  const [bankName, setBankName] = useState('');
   const [type, setType] = useState<BankAccountType>('Conta Corrente');
   const [balance, setBalance] = useState('0');
 
   useEffect(() => {
     if (isOpen) {
       setName(editingAccount ? editingAccount.name : '');
-      setBankName(editingAccount ? editingAccount.bankName : '');
-      setType(editingAccount ? editingAccount.type : 'Conta Corrente');
+      setType(
+        editingAccount && editingAccount.type === 'Dinheiro / Caixa'
+          ? 'Dinheiro / Caixa'
+          : 'Conta Corrente'
+      );
       setBalance(editingAccount ? String(editingAccount.balance) : '0');
     }
   }, [isOpen, editingAccount]);
@@ -417,7 +436,6 @@ export function BankAccountModal({
       {
         id: editingAccount ? editingAccount.id : 'bk' + Date.now(),
         name: name.trim(),
-        bankName: bankName.trim(),
         type,
         balance: parseFloat(balance) || 0,
       },
@@ -449,20 +467,10 @@ export function BankAccountModal({
             <input
               type="text"
               required
+              autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Ex: Conta Nubank PJ ou Caixa Físico"
-              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-gray-400 mb-1">Banco / Instituição *</label>
-            <input
-              type="text"
-              required
-              value={bankName}
-              onChange={(e) => setBankName(e.target.value)}
-              placeholder="Ex: Nubank, Banco Inter, Stone, Espécie..."
+              placeholder="Ex: Nubank, Banco Inter, Caixa da Barbearia..."
               className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
             />
           </div>
@@ -789,20 +797,31 @@ export function ExpenseModal({
               </label>
               {markAsPaidNow && (
                 <div>
-                  <label className="block text-[11px] text-gray-400 mb-1">
+                  <label className="block text-[11px] text-gray-400 mb-1.5">
                     De qual conta o dinheiro saiu?
                   </label>
-                  <select
-                    value={bankAccountId}
-                    onChange={(e) => setBankAccountId(e.target.value)}
-                    className="w-full bg-[#13151A] border border-white/15 rounded-lg px-3 py-2 text-xs text-white"
-                  >
-                    {bankAccounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} — Saldo: {formatBRL(acc.balance)}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                    {bankAccounts.map((acc) => {
+                      const selected = bankAccountId === acc.id;
+                      return (
+                        <button
+                          key={acc.id}
+                          type="button"
+                          onClick={() => setBankAccountId(acc.id)}
+                          className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
+                            selected
+                              ? 'bg-amber-500/20 border-amber-500 text-white'
+                              : 'bg-[#13151A] border-white/15 text-gray-300 hover:border-white/30'
+                          }`}
+                        >
+                          <span className="font-semibold text-xs truncate">{acc.name}</span>
+                          <span className="text-[11px] text-gray-400 shrink-0">
+                            {formatBRL(acc.balance)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
@@ -938,18 +957,37 @@ export function PayExpenseModal({
                 </button>
               </div>
             ) : (
-              <select
-                required
-                value={bankAccountId}
-                onChange={(e) => setBankAccountId(e.target.value)}
-                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-              >
-                {bankAccounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.name} ({acc.bankName}) — Saldo: {formatBRL(acc.balance)}
-                  </option>
-                ))}
-              </select>
+              <div className="space-y-2 max-h-48 overflow-y-auto pr-0.5">
+                {bankAccounts.map((acc) => {
+                  const selected = bankAccountId === acc.id;
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() => setBankAccountId(acc.id)}
+                      className={`w-full p-3 rounded-xl border text-left flex items-center justify-between gap-3 transition cursor-pointer ${
+                        selected
+                          ? 'bg-emerald-500/20 border-emerald-500 text-white'
+                          : 'bg-[#0B0C0E] border-white/15 text-gray-300 hover:border-white/30'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <i
+                          className={`fa-solid ${
+                            acc.type === 'Dinheiro / Caixa'
+                              ? 'fa-cash-register'
+                              : 'fa-building-columns'
+                          } text-sm ${selected ? 'text-emerald-400' : 'text-gray-400'}`}
+                        />
+                        <span className="font-bold text-sm truncate">{acc.name}</span>
+                      </div>
+                      <span className="text-xs text-gray-400 shrink-0">
+                        Saldo: <strong className="text-emerald-400">{formatBRL(acc.balance)}</strong>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
 

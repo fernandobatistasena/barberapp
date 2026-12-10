@@ -3,8 +3,10 @@ import {
   AppState,
   AppointmentItem,
   AppointmentStatus,
+  BankAccountItem,
   BarberItem,
   ClientItem,
+  ExpenseItem,
   PaymentMethod,
   ServiceItem,
   ShopSettings,
@@ -12,6 +14,7 @@ import {
 } from './types/barber';
 import {
   AUTH_KEY,
+  formatBRL,
   loadAppState,
   safeSession,
   safeStorage,
@@ -107,7 +110,7 @@ export default function App() {
       time: params.time,
       notes: params.notes,
       status: 'Confirmado',
-      payment: 'Pix',
+      payment: 'PIX',
     };
 
     updateState((prev) => {
@@ -141,7 +144,10 @@ export default function App() {
       return {
         ...prev,
         clients: nextClients,
-        appointments: [...prev.appointments, { ...newAppt, clientId: nextClients[idx >= 0 ? idx : nextClients.length - 1].id }],
+        appointments: [
+          ...prev.appointments,
+          { ...newAppt, clientId: nextClients[idx >= 0 ? idx : nextClients.length - 1].id },
+        ],
       };
     });
 
@@ -155,6 +161,38 @@ export default function App() {
       appointments: prev.appointments.map((a) => (a.id === id ? { ...a, status } : a)),
     }));
     showToast(`Status atualizado para ${status}.`);
+  };
+
+  const handleCompleteAppointment = (
+    appointmentId: string,
+    payment: PaymentMethod,
+    bankAccountId: string
+  ) => {
+    const appt = state.appointments.find((a) => a.id === appointmentId);
+    const acc = state.bankAccounts.find((b) => b.id === bankAccountId);
+    if (!appt || !acc) return;
+
+    updateState((prev) => ({
+      ...prev,
+      appointments: prev.appointments.map((a) =>
+        a.id === appointmentId
+          ? {
+              ...a,
+              status: 'Concluído',
+              payment,
+              bankAccountId: acc.id,
+              bankAccountName: acc.name,
+            }
+          : a
+      ),
+      bankAccounts: prev.bankAccounts.map((b) =>
+        b.id === acc.id ? { ...b, balance: Number(b.balance) + Number(appt.price) } : b
+      ),
+    }));
+
+    showToast(
+      `Atendimento concluído! ${formatBRL(appt.price)} (${payment}) creditado em ${acc.name}.`
+    );
   };
 
   const handleAddManualBooking = (data: {
@@ -322,6 +360,85 @@ export default function App() {
     showToast('Cliente excluído com sucesso.');
   };
 
+  const handleSaveBankAccount = (account: BankAccountItem, isEdit: boolean) => {
+    updateState((prev) => ({
+      ...prev,
+      bankAccounts: isEdit
+        ? prev.bankAccounts.map((b) => (b.id === account.id ? account : b))
+        : [...prev.bankAccounts, account],
+    }));
+    showToast(isEdit ? 'Conta bancária atualizada!' : 'Conta bancária cadastrada!');
+  };
+
+  const handleDeleteBankAccount = (id: string) => {
+    updateState((prev) => ({
+      ...prev,
+      bankAccounts: prev.bankAccounts.filter((b) => b.id !== id),
+    }));
+    showToast('Conta bancária removida.');
+  };
+
+  const handleSaveExpense = (data: {
+    expense: ExpenseItem;
+    isEdit: boolean;
+    deductAccountId?: string;
+  }) => {
+    updateState((prev) => ({
+      ...prev,
+      expenses: data.isEdit
+        ? prev.expenses.map((e) => (e.id === data.expense.id ? data.expense : e))
+        : [...prev.expenses, data.expense],
+      bankAccounts: data.deductAccountId
+        ? prev.bankAccounts.map((b) =>
+            b.id === data.deductAccountId
+              ? { ...b, balance: Number(b.balance) - Number(data.expense.amount) }
+              : b
+          )
+        : prev.bankAccounts,
+    }));
+    showToast(
+      data.isEdit
+        ? 'Despesa atualizada!'
+        : data.deductAccountId
+          ? 'Despesa paga e debitada da conta!'
+          : 'Conta a pagar gerada!'
+    );
+  };
+
+  const handlePayExpense = (expenseId: string, bankAccountId: string, paidDate: string) => {
+    const exp = state.expenses.find((e) => e.id === expenseId);
+    const acc = state.bankAccounts.find((b) => b.id === bankAccountId);
+    if (!exp || !acc) return;
+
+    updateState((prev) => ({
+      ...prev,
+      expenses: prev.expenses.map((e) =>
+        e.id === expenseId
+          ? {
+              ...e,
+              status: 'Pago',
+              paidDate,
+              bankAccountId: acc.id,
+              bankAccountName: acc.name,
+            }
+          : e
+      ),
+      bankAccounts: prev.bankAccounts.map((b) =>
+        b.id === acc.id ? { ...b, balance: Number(b.balance) - Number(exp.amount) } : b
+      ),
+    }));
+
+    showToast(`Baixa confirmada! ${formatBRL(exp.amount)} debitado de ${acc.name}.`);
+  };
+
+  const handleDeleteExpense = (id: string) => {
+    updateState((prev) => ({
+      ...prev,
+      expenses: prev.expenses.filter((e) => e.id !== id),
+    }));
+    showToast('Despesa removida.');
+  };
+
   const handleSaveSettings = (settings: ShopSettings) => {
     updateState((prev) => ({ ...prev, settings }));
     showToast('Configurações da barbearia salvas!');
@@ -343,6 +460,7 @@ export default function App() {
           onSwitchToClientView={() => setViewMode('client')}
           onLogout={handleLogout}
           onUpdateApptStatus={handleUpdateApptStatus}
+          onCompleteAppointment={handleCompleteAppointment}
           onAddManualBooking={handleAddManualBooking}
           onSaveService={handleSaveService}
           onDeleteService={handleDeleteService}
@@ -350,6 +468,11 @@ export default function App() {
           onSaveBarber={handleSaveBarber}
           onConfirmDeleteBarber={handleConfirmDeleteBarber}
           onConfirmDeleteClient={handleConfirmDeleteClient}
+          onSaveBankAccount={handleSaveBankAccount}
+          onDeleteBankAccount={handleDeleteBankAccount}
+          onSaveExpense={handleSaveExpense}
+          onPayExpense={handlePayExpense}
+          onDeleteExpense={handleDeleteExpense}
           onSaveSettings={handleSaveSettings}
           onShowToast={showToast}
         />

@@ -4,18 +4,24 @@ import {
   AppState,
   AppointmentItem,
   AppointmentStatus,
+  BankAccountItem,
   BarberItem,
   ClientItem,
+  ExpenseItem,
   PaymentMethod,
   ServiceItem,
   ShopSettings,
 } from '../types/barber';
 import { formatBRL, getTodayStr } from '../data/defaultState';
 import {
+  BankAccountModal,
   BarberModal,
+  CompleteAppointmentModal,
   DeleteBarberModal,
   DeleteClientModal,
+  ExpenseModal,
   NewBookingModal,
+  PayExpenseModal,
   ServiceModal,
 } from './AdminModals';
 
@@ -24,6 +30,11 @@ interface AdminPanelProps {
   onSwitchToClientView: () => void;
   onLogout: () => void;
   onUpdateApptStatus: (id: string, status: AppointmentStatus) => void;
+  onCompleteAppointment: (
+    appointmentId: string,
+    payment: PaymentMethod,
+    bankAccountId: string
+  ) => void;
   onAddManualBooking: (data: {
     clientName: string;
     clientPhone: string;
@@ -39,6 +50,15 @@ interface AdminPanelProps {
   onSaveBarber: (data: { id?: string; name: string; role: string; commission: number }) => void;
   onConfirmDeleteBarber: (barberId: string, reassignAction: string) => void;
   onConfirmDeleteClient: (clientId: string, mode: 'keep_finance' | 'purge_all') => void;
+  onSaveBankAccount: (account: BankAccountItem, isEdit: boolean) => void;
+  onDeleteBankAccount: (id: string) => void;
+  onSaveExpense: (data: {
+    expense: ExpenseItem;
+    isEdit: boolean;
+    deductAccountId?: string;
+  }) => void;
+  onPayExpense: (expenseId: string, bankAccountId: string, paidDate: string) => void;
+  onDeleteExpense: (id: string) => void;
   onSaveSettings: (settings: ShopSettings) => void;
   onShowToast: (msg: string, type?: 'success' | 'error') => void;
 }
@@ -63,11 +83,14 @@ const NAV_ITEMS: { id: AdminTab; icon: string; label: string }[] = [
   { id: 'configuracoes', icon: 'fa-gear', label: 'Configurações' },
 ];
 
+type FinanceSubTab = 'resumo' | 'despesas' | 'contas';
+
 export function AdminPanel({
   state,
   onSwitchToClientView,
   onLogout,
   onUpdateApptStatus,
+  onCompleteAppointment,
   onAddManualBooking,
   onSaveService,
   onDeleteService,
@@ -75,10 +98,16 @@ export function AdminPanel({
   onSaveBarber,
   onConfirmDeleteBarber,
   onConfirmDeleteClient,
+  onSaveBankAccount,
+  onDeleteBankAccount,
+  onSaveExpense,
+  onPayExpense,
+  onDeleteExpense,
   onSaveSettings,
   onShowToast,
 }: AdminPanelProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
+  const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>('resumo');
   const todayStr = getTodayStr();
 
   // Agenda filters
@@ -89,14 +118,27 @@ export function AdminPanel({
   // Client search
   const [clientSearch, setClientSearch] = useState('');
 
+  // Expense filters
+  const [expenseStatusFilter, setExpenseStatusFilter] = useState<'all' | 'Pendente' | 'Pago'>('all');
+  const [expenseCategoryFilter, setExpenseCategoryFilter] = useState('all');
+  const [expenseSearch, setExpenseSearch] = useState('');
+
   // Modals state
   const [showNewBookingModal, setShowNewBookingModal] = useState(false);
+  const [completingAppointment, setCompletingAppointment] = useState<AppointmentItem | null>(null);
   const [serviceModalOpen, setServiceModalOpen] = useState(false);
   const [editingService, setEditingService] = useState<ServiceItem | null>(null);
   const [barberModalOpen, setBarberModalOpen] = useState(false);
   const [editingBarber, setEditingBarber] = useState<BarberItem | null>(null);
   const [barberToDelete, setBarberToDelete] = useState<BarberItem | null>(null);
   const [clientToDelete, setClientToDelete] = useState<ClientItem | null>(null);
+
+  // Finance modals
+  const [bankAccountModalOpen, setBankAccountModalOpen] = useState(false);
+  const [editingBankAccount, setEditingBankAccount] = useState<BankAccountItem | null>(null);
+  const [expenseModalOpen, setExpenseModalOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<ExpenseItem | null>(null);
+  const [payingExpense, setPayingExpense] = useState<ExpenseItem | null>(null);
 
   // Settings form state
   const [settingsForm, setSettingsForm] = useState<ShopSettings>(() =>
@@ -148,7 +190,36 @@ export function AdminPanel({
     return { barber: b, count: bAppts.length, rev: bRev, comm: bComm };
   });
   const totalCommission = barberBreakdown.reduce((s, item) => s + item.comm, 0);
-  const netProfit = totalRevenue - totalCommission;
+
+  const pendingExpenses = state.expenses.filter((e) => e.status === 'Pendente');
+  const paidExpenses = state.expenses.filter((e) => e.status === 'Pago');
+  const totalPendingExpenses = pendingExpenses.reduce((s, e) => s + Number(e.amount), 0);
+  const totalPaidExpenses = paidExpenses.reduce((s, e) => s + Number(e.amount), 0);
+  const overdueExpensesCount = pendingExpenses.filter((e) => e.dueDate < todayStr).length;
+  const totalBankBalance = state.bankAccounts.reduce((s, b) => s + Number(b.balance), 0);
+  const netProfit = totalRevenue - totalCommission - totalPaidExpenses;
+
+  // Payment breakdown across completed appointments
+  const paymentTotals = completedAppts.reduce<Record<string, number>>((acc, a) => {
+    const key =
+      a.payment === 'Pix' ? 'PIX' : a.payment === 'Cartão' ? 'Cartão Débito' : a.payment || 'PIX';
+    acc[key] = (acc[key] || 0) + Number(a.price);
+    return acc;
+  }, {});
+
+  // Filtered expenses
+  const expQ = expenseSearch.toLowerCase();
+  const filteredExpenses = state.expenses
+    .filter((e) => {
+      if (expenseStatusFilter !== 'all' && e.status !== expenseStatusFilter) return false;
+      if (expenseCategoryFilter !== 'all' && e.category !== expenseCategoryFilter) return false;
+      if (expQ && !e.description.toLowerCase().includes(expQ)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'Pendente' ? -1 : 1;
+      return a.dueDate.localeCompare(b.dueDate);
+    });
 
   const renderAppointmentCard = (a: AppointmentItem) => {
     const statusColors: Record<AppointmentStatus, string> = {
@@ -184,6 +255,13 @@ export function AdminPanel({
             <p className="text-xs text-gray-400 mt-0.5">
               {a.serviceName} • <span className="text-gray-300">{a.barberName}</span> •{' '}
               <strong className="text-emerald-400">{formatBRL(a.price)}</strong>
+              {a.status === 'Concluído' && (
+                <span className="text-gray-400">
+                  {' '}
+                  • {a.payment}
+                  {a.bankAccountName ? ` (${a.bankAccountName})` : ''}
+                </span>
+              )}
             </p>
           </div>
         </div>
@@ -192,8 +270,8 @@ export function AdminPanel({
             <>
               <button
                 type="button"
-                onClick={() => onUpdateApptStatus(a.id, 'Concluído')}
-                title="Concluir"
+                onClick={() => setCompletingAppointment(a)}
+                title="Finalizar e receber pagamento"
                 className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-400 hover:text-black text-xs font-semibold transition cursor-pointer"
               >
                 <i className="fa-solid fa-check" /> Concluir
@@ -276,6 +354,15 @@ export function AdminPanel({
     });
   };
 
+  const goToCreateBankAccount = () => {
+    setCompletingAppointment(null);
+    setPayingExpense(null);
+    setActiveTab('financeiro');
+    setFinanceSubTab('contas');
+    setEditingBankAccount(null);
+    setBankAccountModalOpen(true);
+  };
+
   return (
     <div id="admin-panel" className="min-h-screen flex flex-col lg:flex-row">
       {/* Sidebar */}
@@ -328,6 +415,11 @@ export function AdminPanel({
                     className="ml-auto text-xs bg-white/10 px-2 py-0.5 rounded-full"
                   >
                     {state.clients.length}
+                  </span>
+                )}
+                {item.id === 'financeiro' && pendingExpenses.length > 0 && (
+                  <span className="ml-auto text-xs bg-red-500/20 text-red-400 px-2 py-0.5 rounded-full font-semibold">
+                    {pendingExpenses.length}
                   </span>
                 )}
               </button>
@@ -793,59 +885,485 @@ export function AdminPanel({
           {/* ABA: FINANCEIRO */}
           {activeTab === 'financeiro' && (
             <div id="tab-financeiro" className="admin-tab space-y-6 fade-in">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {/* KPIs Financeiros */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="card-surface rounded-2xl p-5">
-                  <span className="text-xs uppercase text-gray-400 font-semibold">
-                    Faturamento Concluído
-                  </span>
-                  <p id="fin-total-revenue" className="text-3xl font-bold text-emerald-400 mt-2">
+                  <div className="flex items-center justify-between text-xs uppercase text-gray-400 font-semibold">
+                    <span>Faturamento Concluído</span>
+                    <i className="fa-solid fa-arrow-trend-up text-emerald-400" />
+                  </div>
+                  <p id="fin-total-revenue" className="text-2xl sm:text-3xl font-bold text-emerald-400 mt-2">
                     {formatBRL(totalRevenue)}
                   </p>
-                </div>
-                <div className="card-surface rounded-2xl p-5">
-                  <span className="text-xs uppercase text-gray-400 font-semibold">
-                    Comissões da Equipe
-                  </span>
-                  <p id="fin-total-commission" className="text-3xl font-bold text-amber-400 mt-2">
-                    {formatBRL(totalCommission)}
+                  <p className="text-xs text-gray-400 mt-1">
+                    {completedAppts.length} atendimento(s) finalizado(s)
                   </p>
                 </div>
+
                 <div className="card-surface rounded-2xl p-5">
-                  <span className="text-xs uppercase text-gray-400 font-semibold">
-                    Lucro Líquido da Casa
-                  </span>
-                  <p id="fin-net-profit" className="text-3xl font-bold text-white mt-2">
-                    {formatBRL(netProfit)}
+                  <div className="flex items-center justify-between text-xs uppercase text-gray-400 font-semibold">
+                    <span>Despesas Pagas</span>
+                    <i className="fa-solid fa-file-invoice-dollar text-red-400" />
+                  </div>
+                  <p className="text-2xl sm:text-3xl font-bold text-red-400 mt-2">
+                    {formatBRL(totalPaidExpenses)}
+                  </p>
+                  <p className="text-xs text-amber-400 mt-1">
+                    A pagar: {formatBRL(totalPendingExpenses)} ({pendingExpenses.length})
+                  </p>
+                </div>
+
+                <div className="card-surface rounded-2xl p-5">
+                  <div className="flex items-center justify-between text-xs uppercase text-gray-400 font-semibold">
+                    <span>Comissões da Equipe</span>
+                    <i className="fa-solid fa-percent text-amber-400" />
+                  </div>
+                  <p id="fin-total-commission" className="text-2xl sm:text-3xl font-bold text-amber-400 mt-2">
+                    {formatBRL(totalCommission)}
+                  </p>
+                  <p className="text-xs text-gray-400 mt-1">
+                    Lucro líquido: <strong className="text-white">{formatBRL(netProfit)}</strong>
+                  </p>
+                </div>
+
+                <div className="card-surface rounded-2xl p-5">
+                  <div className="flex items-center justify-between text-xs uppercase text-gray-400 font-semibold">
+                    <span>Saldo Total em Contas</span>
+                    <i className="fa-solid fa-building-columns text-sky-400" />
+                  </div>
+                  <p id="fin-net-profit" className="text-2xl sm:text-3xl font-bold text-white mt-2">
+                    {formatBRL(totalBankBalance)}
+                  </p>
+                  <p className="text-xs text-gray-400 mt-1">
+                    {state.bankAccounts.length} conta(s) cadastrada(s)
                   </p>
                 </div>
               </div>
 
-              <div className="card-surface rounded-2xl p-5">
-                <h3 className="font-bold text-white mb-4">Repasse de Comissões por Barbeiro</h3>
-                <div id="fin-barbers-breakdown" className="space-y-3">
-                  {barberBreakdown.length > 0 ? (
-                    barberBreakdown.map((item) => (
-                      <div
-                        key={item.barber.id}
-                        className="flex items-center justify-between p-3.5 rounded-xl bg-[#0B0C0E] border border-white/5"
+              {/* Submenu Financeiro */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setFinanceSubTab('resumo')}
+                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-2 ${
+                      financeSubTab === 'resumo'
+                        ? 'gold-gradient text-black'
+                        : 'bg-[#13151A] text-gray-300 hover:text-white border border-white/10'
+                    }`}
+                  >
+                    <i className="fa-solid fa-chart-pie" /> Resumo &amp; Comissões
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFinanceSubTab('despesas')}
+                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-2 ${
+                      financeSubTab === 'despesas'
+                        ? 'gold-gradient text-black'
+                        : 'bg-[#13151A] text-gray-300 hover:text-white border border-white/10'
+                    }`}
+                  >
+                    <i className="fa-solid fa-receipt" /> Despesas / Contas a Pagar
+                    {pendingExpenses.length > 0 && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold ${
+                          financeSubTab === 'despesas'
+                            ? 'bg-black/20 text-black'
+                            : 'bg-red-500/20 text-red-400'
+                        }`}
                       >
-                        <div>
-                          <p className="font-bold text-white text-sm">{item.barber.name}</p>
-                          <p className="text-xs text-gray-400">
-                            {item.count} atendimento(s) • Produção: {formatBRL(item.rev)} (
-                            {item.barber.commission}%)
-                          </p>
-                        </div>
-                        <span className="font-bold text-amber-400 text-sm">
-                          {formatBRL(item.comm)}
-                        </span>
+                        {pendingExpenses.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFinanceSubTab('contas')}
+                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-2 ${
+                      financeSubTab === 'contas'
+                        ? 'gold-gradient text-black'
+                        : 'bg-[#13151A] text-gray-300 hover:text-white border border-white/10'
+                    }`}
+                  >
+                    <i className="fa-solid fa-building-columns" /> Contas Bancárias
+                  </button>
+                </div>
+
+                {financeSubTab === 'despesas' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingExpense(null);
+                      setExpenseModalOpen(true);
+                    }}
+                    className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer"
+                  >
+                    <i className="fa-solid fa-plus" /> Nova Despesa / Conta a Pagar
+                  </button>
+                )}
+
+                {financeSubTab === 'contas' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingBankAccount(null);
+                      setBankAccountModalOpen(true);
+                    }}
+                    className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer"
+                  >
+                    <i className="fa-solid fa-plus" /> Nova Conta Bancária
+                  </button>
+                )}
+              </div>
+
+              {/* SUB-ABA 1: RESUMO & COMISSÕES */}
+              {financeSubTab === 'resumo' && (
+                <div className="space-y-6 fade-in">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    {/* Saldos por Conta Bancária */}
+                    <div className="card-surface rounded-2xl p-5">
+                      <div className="flex items-center justify-between mb-4">
+                        <h3 className="font-bold text-white">Saldos das Contas Bancárias</h3>
+                        <button
+                          type="button"
+                          onClick={() => setFinanceSubTab('contas')}
+                          className="text-xs text-amber-400 hover:underline cursor-pointer"
+                        >
+                          Gerenciar contas
+                        </button>
                       </div>
-                    ))
+                      <div className="space-y-3">
+                        {state.bankAccounts.length === 0 ? (
+                          <p className="text-xs text-gray-400">
+                            Nenhuma conta bancária cadastrada.
+                          </p>
+                        ) : (
+                          state.bankAccounts.map((acc) => (
+                            <div
+                              key={acc.id}
+                              className="flex items-center justify-between p-3.5 rounded-xl bg-[#0B0C0E] border border-white/5"
+                            >
+                              <div>
+                                <p className="font-bold text-white text-sm">{acc.name}</p>
+                                <p className="text-xs text-gray-400">
+                                  {acc.bankName} • {acc.type}
+                                </p>
+                              </div>
+                              <span
+                                className={`font-bold text-sm ${
+                                  acc.balance >= 0 ? 'text-emerald-400' : 'text-red-400'
+                                }`}
+                              >
+                                {formatBRL(acc.balance)}
+                              </span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Entradas por Forma de Pagamento */}
+                    <div className="card-surface rounded-2xl p-5">
+                      <h3 className="font-bold text-white mb-4">
+                        Receitas por Forma de Pagamento
+                      </h3>
+                      <div className="space-y-3">
+                        {(['PIX', 'Cartão Débito', 'Cartão Crédito', 'Dinheiro'] as const).map(
+                          (method) => (
+                            <div
+                              key={method}
+                              className="flex items-center justify-between p-3.5 rounded-xl bg-[#0B0C0E] border border-white/5"
+                            >
+                              <span className="text-sm font-medium text-gray-200">{method}</span>
+                              <span className="font-bold text-white text-sm">
+                                {formatBRL(paymentTotals[method] || 0)}
+                              </span>
+                            </div>
+                          )
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Repasse de Comissões por Barbeiro */}
+                  <div className="card-surface rounded-2xl p-5">
+                    <h3 className="font-bold text-white mb-4">
+                      Repasse de Comissões por Barbeiro
+                    </h3>
+                    <div id="fin-barbers-breakdown" className="space-y-3">
+                      {barberBreakdown.length > 0 ? (
+                        barberBreakdown.map((item) => (
+                          <div
+                            key={item.barber.id}
+                            className="flex items-center justify-between p-3.5 rounded-xl bg-[#0B0C0E] border border-white/5"
+                          >
+                            <div>
+                              <p className="font-bold text-white text-sm">{item.barber.name}</p>
+                              <p className="text-xs text-gray-400">
+                                {item.count} atendimento(s) • Produção: {formatBRL(item.rev)} (
+                                {item.barber.commission}%)
+                              </p>
+                            </div>
+                            <span className="font-bold text-amber-400 text-sm">
+                              {formatBRL(item.comm)}
+                            </span>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="text-xs text-gray-400">Nenhum dado disponível.</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* SUB-ABA 2: DESPESAS & CONTAS A PAGAR */}
+              {financeSubTab === 'despesas' && (
+                <div className="space-y-5 fade-in">
+                  {/* Resumo Contas a Pagar */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="card-surface rounded-2xl p-4 flex items-center justify-between">
+                      <div>
+                        <span className="text-xs text-gray-400">Contas a Pagar (Pendentes)</span>
+                        <p className="text-xl font-bold text-amber-400 mt-1">
+                          {formatBRL(totalPendingExpenses)}
+                        </p>
+                      </div>
+                      <i className="fa-solid fa-clock text-amber-400 text-xl" />
+                    </div>
+                    <div className="card-surface rounded-2xl p-4 flex items-center justify-between">
+                      <div>
+                        <span className="text-xs text-gray-400">Contas Vencidas</span>
+                        <p className="text-xl font-bold text-red-400 mt-1">
+                          {overdueExpensesCount} conta(s)
+                        </p>
+                      </div>
+                      <i className="fa-solid fa-triangle-exclamation text-red-400 text-xl" />
+                    </div>
+                    <div className="card-surface rounded-2xl p-4 flex items-center justify-between">
+                      <div>
+                        <span className="text-xs text-gray-400">Total Despesas Pagas</span>
+                        <p className="text-xl font-bold text-emerald-400 mt-1">
+                          {formatBRL(totalPaidExpenses)}
+                        </p>
+                      </div>
+                      <i className="fa-solid fa-circle-check text-emerald-400 text-xl" />
+                    </div>
+                  </div>
+
+                  {/* Filtros de Despesas */}
+                  <div className="card-surface rounded-2xl p-4 flex flex-wrap items-center gap-3">
+                    <div className="relative flex-1 min-w-[200px]">
+                      <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs" />
+                      <input
+                        type="text"
+                        value={expenseSearch}
+                        onChange={(e) => setExpenseSearch(e.target.value)}
+                        placeholder="Buscar despesa..."
+                        className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl pl-9 pr-3 py-2 text-xs sm:text-sm text-white"
+                      />
+                    </div>
+                    <select
+                      value={expenseStatusFilter}
+                      onChange={(e) =>
+                        setExpenseStatusFilter(e.target.value as 'all' | 'Pendente' | 'Pago')
+                      }
+                      className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
+                    >
+                      <option value="all">Todos os Status</option>
+                      <option value="Pendente">Pendentes (A Pagar)</option>
+                      <option value="Pago">Pagas</option>
+                    </select>
+                    <select
+                      value={expenseCategoryFilter}
+                      onChange={(e) => setExpenseCategoryFilter(e.target.value)}
+                      className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
+                    >
+                      <option value="all">Todas as Categorias</option>
+                      <option value="Aluguel">Aluguel</option>
+                      <option value="Energia / Água / Internet">Energia / Água / Internet</option>
+                      <option value="Produtos / Estoque">Produtos / Estoque</option>
+                      <option value="Manutenção">Manutenção</option>
+                      <option value="Impostos">Impostos</option>
+                      <option value="Comissões / Pessoal">Comissões / Pessoal</option>
+                      <option value="Outros">Outros</option>
+                    </select>
+                  </div>
+
+                  {/* Lista de Despesas */}
+                  <div className="space-y-3">
+                    {filteredExpenses.length === 0 ? (
+                      <div className="card-surface rounded-2xl p-8 text-center text-sm text-gray-400">
+                        Nenhuma despesa encontrada. Clique em &quot;Nova Despesa / Conta a Pagar&quot;
+                        para registrar.
+                      </div>
+                    ) : (
+                      filteredExpenses.map((exp) => {
+                        const isOverdue = exp.status === 'Pendente' && exp.dueDate < todayStr;
+                        const isDueToday = exp.status === 'Pendente' && exp.dueDate === todayStr;
+                        return (
+                          <div
+                            key={exp.id}
+                            className="p-4 rounded-xl bg-[#13151A] border border-white/10 flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <h4 className="font-bold text-white text-sm">{exp.description}</h4>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                    exp.status === 'Pago'
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : isOverdue
+                                        ? 'bg-red-500/20 text-red-400'
+                                        : 'bg-amber-500/15 text-amber-400'
+                                  }`}
+                                >
+                                  {exp.status === 'Pago'
+                                    ? 'Pago'
+                                    : isOverdue
+                                      ? 'Vencida'
+                                      : isDueToday
+                                        ? 'Vence Hoje'
+                                        : 'Pendente'}
+                                </span>
+                                <span className="text-xs text-gray-400">• {exp.category}</span>
+                              </div>
+                              <p className="text-xs text-gray-400">
+                                Vencimento:{' '}
+                                <strong className="text-gray-200">
+                                  {exp.dueDate.split('-').reverse().join('/')}
+                                </strong>
+                                {exp.status === 'Pago' && (
+                                  <>
+                                    {' '}
+                                    • Pago em{' '}
+                                    <span className="text-emerald-400">
+                                      {(exp.paidDate || exp.dueDate).split('-').reverse().join('/')}
+                                    </span>{' '}
+                                    • Saiu de:{' '}
+                                    <strong className="text-white">
+                                      {exp.bankAccountName || 'Conta não informada'}
+                                    </strong>
+                                  </>
+                                )}
+                                {exp.notes ? ` • ${exp.notes}` : ''}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-2.5">
+                              <span className="font-bold text-base text-white mr-1">
+                                {formatBRL(exp.amount)}
+                              </span>
+                              {exp.status === 'Pendente' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPayingExpense(exp)}
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-400 hover:text-black text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
+                                >
+                                  <i className="fa-solid fa-money-check-dollar" /> Dar Baixa
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingExpense(exp);
+                                  setExpenseModalOpen(true);
+                                }}
+                                title="Editar"
+                                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                              >
+                                <i className="fa-solid fa-pen" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteExpense(exp.id)}
+                                title="Excluir"
+                                className="px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
+                              >
+                                <i className="fa-solid fa-trash" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* SUB-ABA 3: CONTAS BANCÁRIAS */}
+              {financeSubTab === 'contas' && (
+                <div className="space-y-5 fade-in">
+                  {state.bankAccounts.length === 0 ? (
+                    <div className="card-surface rounded-2xl p-8 text-center text-sm text-gray-400">
+                      Nenhuma conta bancária cadastrada. Cadastre sua conta corrente, carteira
+                      digital ou caixa físico para controlar entradas e saídas.
+                    </div>
                   ) : (
-                    <p className="text-xs text-gray-400">Nenhum dado disponível.</p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {state.bankAccounts.map((acc) => (
+                        <div
+                          key={acc.id}
+                          className="card-surface rounded-2xl p-5 flex flex-col justify-between gap-4"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-11 h-11 rounded-xl gold-gradient text-black flex items-center justify-center text-lg shrink-0">
+                                <i
+                                  className={`fa-solid ${
+                                    acc.type === 'Dinheiro / Caixa'
+                                      ? 'fa-cash-register'
+                                      : 'fa-building-columns'
+                                  }`}
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <h4 className="font-bold text-white truncate">{acc.name}</h4>
+                                <p className="text-xs text-gray-400 truncate">
+                                  {acc.bankName} • {acc.type}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div>
+                            <span className="text-[11px] uppercase text-gray-400 font-semibold">
+                              Saldo Atual
+                            </span>
+                            <p
+                              className={`text-2xl font-bold mt-0.5 ${
+                                acc.balance >= 0 ? 'text-emerald-400' : 'text-red-400'
+                              }`}
+                            >
+                              {formatBRL(acc.balance)}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingBankAccount(acc);
+                                setBankAccountModalOpen(true);
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                            >
+                              <i className="fa-solid fa-pen mr-1" /> Editar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteBankAccount(acc.id)}
+                              className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
+                            >
+                              <i className="fa-solid fa-trash mr-1" /> Excluir
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
-              </div>
+              )}
             </div>
           )}
 
@@ -1236,6 +1754,49 @@ export function AdminPanel({
           onAddManualBooking(data);
           setShowNewBookingModal(false);
         }}
+      />
+
+      <CompleteAppointmentModal
+        appointment={completingAppointment}
+        bankAccounts={state.bankAccounts}
+        onClose={() => setCompletingAppointment(null)}
+        onConfirm={(appointmentId, payment, bankAccountId) => {
+          onCompleteAppointment(appointmentId, payment, bankAccountId);
+          setCompletingAppointment(null);
+        }}
+        onGoToCreateAccount={goToCreateBankAccount}
+      />
+
+      <BankAccountModal
+        isOpen={bankAccountModalOpen}
+        editingAccount={editingBankAccount}
+        onClose={() => setBankAccountModalOpen(false)}
+        onSave={(acc, isEdit) => {
+          onSaveBankAccount(acc, isEdit);
+          setBankAccountModalOpen(false);
+        }}
+      />
+
+      <ExpenseModal
+        isOpen={expenseModalOpen}
+        editingExpense={editingExpense}
+        bankAccounts={state.bankAccounts}
+        onClose={() => setExpenseModalOpen(false)}
+        onSave={(data) => {
+          onSaveExpense(data);
+          setExpenseModalOpen(false);
+        }}
+      />
+
+      <PayExpenseModal
+        expense={payingExpense}
+        bankAccounts={state.bankAccounts}
+        onClose={() => setPayingExpense(null)}
+        onConfirm={(expenseId, bankAccountId, paidDate) => {
+          onPayExpense(expenseId, bankAccountId, paidDate);
+          setPayingExpense(null);
+        }}
+        onGoToCreateAccount={goToCreateBankAccount}
       />
 
       <ServiceModal

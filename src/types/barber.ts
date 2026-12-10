@@ -49,7 +49,13 @@ export interface ClientItem {
 }
 
 export type AppointmentStatus = 'Confirmado' | 'Em Atendimento' | 'Concluído' | 'Cancelado';
-export type PaymentMethod = 'Pix' | 'Cartão' | 'Dinheiro';
+export type PaymentMethod =
+  | 'PIX'
+  | 'Cartão Débito'
+  | 'Cartão Crédito'
+  | 'Dinheiro'
+  | 'Pix'
+  | 'Cartão';
 
 export interface AppointmentItem {
   id: string;
@@ -66,6 +72,46 @@ export interface AppointmentItem {
   notes?: string;
   status: AppointmentStatus;
   payment: PaymentMethod;
+  bankAccountId?: string;
+  bankAccountName?: string;
+}
+
+export type BankAccountType =
+  | 'Dinheiro / Caixa'
+  | 'Conta Corrente'
+  | 'Poupança'
+  | 'Carteira Digital';
+
+export interface BankAccountItem {
+  id: string;
+  name: string;
+  bankName: string;
+  type: BankAccountType;
+  balance: number;
+}
+
+export type ExpenseCategory =
+  | 'Aluguel'
+  | 'Energia / Água / Internet'
+  | 'Produtos / Estoque'
+  | 'Manutenção'
+  | 'Impostos'
+  | 'Comissões / Pessoal'
+  | 'Outros';
+
+export type ExpenseStatus = 'Pendente' | 'Pago';
+
+export interface ExpenseItem {
+  id: string;
+  description: string;
+  category: ExpenseCategory;
+  amount: number;
+  dueDate: string;
+  status: ExpenseStatus;
+  paidDate?: string;
+  bankAccountId?: string;
+  bankAccountName?: string;
+  notes?: string;
 }
 
 export interface AppState {
@@ -74,6 +120,8 @@ export interface AppState {
   barbers: BarberItem[];
   clients: ClientItem[];
   appointments: AppointmentItem[];
+  bankAccounts: BankAccountItem[];
+  expenses: ExpenseItem[];
 }
 
 export interface BookingDraft {

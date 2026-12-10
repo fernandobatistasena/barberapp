@@ -1,4 +1,4 @@
-import { AppState } from '../types/barber';
+import { AppState, BankAccountItem, ExpenseItem } from '../types/barber';
 
 export const STORAGE_KEY = 'fsena_barber_app_v2';
 export const AUTH_KEY = 'fsena_admin_auth';
@@ -61,6 +61,51 @@ export const safeSession = (() => {
   };
 })();
 
+export function getDefaultBankAccounts(): BankAccountItem[] {
+  return [
+    {
+      id: 'bk1',
+      name: 'Caixa da Barbearia (Espécie)',
+      bankName: 'Caixa Físico',
+      type: 'Dinheiro / Caixa',
+      balance: 250,
+    },
+    {
+      id: 'bk2',
+      name: 'Conta Digital PJ (PIX / Cartões)',
+      bankName: 'Banco Inter',
+      type: 'Conta Corrente',
+      balance: 1480,
+    },
+  ];
+}
+
+export function getDefaultExpenses(todayStr: string): ExpenseItem[] {
+  return [
+    {
+      id: 'ex1',
+      description: 'Aluguel do Salão',
+      category: 'Aluguel',
+      amount: 1200,
+      dueDate: todayStr,
+      status: 'Pendente',
+      notes: 'Vencimento mensal do imóvel',
+    },
+    {
+      id: 'ex2',
+      description: 'Reposição de Lâminas e Pomadas',
+      category: 'Produtos / Estoque',
+      amount: 185,
+      dueDate: todayStr,
+      status: 'Pago',
+      paidDate: todayStr,
+      bankAccountId: 'bk2',
+      bankAccountName: 'Conta Digital PJ (PIX / Cartões)',
+      notes: 'Fornecedor local',
+    },
+  ];
+}
+
 export function createDefaultState(): AppState {
   const todayStr = getTodayStr();
   return {
@@ -117,7 +162,9 @@ export function createDefaultState(): AppState {
         date: todayStr,
         time: '10:00',
         status: 'Concluído',
-        payment: 'Pix',
+        payment: 'PIX',
+        bankAccountId: 'bk2',
+        bankAccountName: 'Conta Digital PJ (PIX / Cartões)',
       },
       {
         id: 'a2',
@@ -132,22 +179,34 @@ export function createDefaultState(): AppState {
         date: todayStr,
         time: '14:30',
         status: 'Confirmado',
-        payment: 'Cartão',
+        payment: 'Cartão Débito',
       },
     ],
+    bankAccounts: getDefaultBankAccounts(),
+    expenses: getDefaultExpenses(todayStr),
   };
 }
 
 export function loadAppState(): AppState {
+  const defaults = createDefaultState();
   try {
     const saved = safeStorage.get(STORAGE_KEY);
     if (saved) {
-      return JSON.parse(saved) as AppState;
+      const parsed = JSON.parse(saved) as Partial<AppState>;
+      return {
+        ...defaults,
+        ...parsed,
+        settings: { ...defaults.settings, ...(parsed.settings || {}) },
+        bankAccounts: Array.isArray(parsed.bankAccounts)
+          ? parsed.bankAccounts
+          : defaults.bankAccounts,
+        expenses: Array.isArray(parsed.expenses) ? parsed.expenses : defaults.expenses,
+      };
     }
   } catch {
     // fallback to default state
   }
-  return createDefaultState();
+  return defaults;
 }
 
 export function formatBRL(val: number | string | undefined): string {

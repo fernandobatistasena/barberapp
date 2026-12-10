@@ -1,12 +1,40 @@
 import React, { useEffect, useState } from 'react';
 import {
   AppointmentItem,
+  BankAccountItem,
+  BankAccountType,
   BarberItem,
   ClientItem,
+  ExpenseCategory,
+  ExpenseItem,
   PaymentMethod,
   ServiceItem,
 } from '../types/barber';
 import { formatBRL, getTodayStr } from '../data/defaultState';
+
+const PAYMENT_OPTIONS: { value: PaymentMethod; label: string; icon: string }[] = [
+  { value: 'PIX', label: 'PIX', icon: 'fa-qrcode' },
+  { value: 'Cartão Débito', label: 'Cartão Débito', icon: 'fa-credit-card' },
+  { value: 'Cartão Crédito', label: 'Cartão Crédito', icon: 'fa-credit-card' },
+  { value: 'Dinheiro', label: 'Dinheiro', icon: 'fa-money-bill-wave' },
+];
+
+const EXPENSE_CATEGORIES: ExpenseCategory[] = [
+  'Aluguel',
+  'Energia / Água / Internet',
+  'Produtos / Estoque',
+  'Manutenção',
+  'Impostos',
+  'Comissões / Pessoal',
+  'Outros',
+];
+
+const ACCOUNT_TYPES: BankAccountType[] = [
+  'Conta Corrente',
+  'Dinheiro / Caixa',
+  'Poupança',
+  'Carteira Digital',
+];
 
 /* ========================================================================= */
 /* 1. MODAL NOVO ENCAIXE MANUAL                                              */
@@ -41,7 +69,7 @@ export function NewBookingModal({
   const [barberId, setBarberId] = useState('');
   const [date, setDate] = useState(getTodayStr());
   const [time, setTime] = useState('10:00');
-  const [payment, setPayment] = useState<PaymentMethod>('Pix');
+  const [payment, setPayment] = useState<PaymentMethod>('PIX');
 
   useEffect(() => {
     if (isOpen) {
@@ -51,7 +79,7 @@ export function NewBookingModal({
       setBarberId(activeBarbers[0]?.id || '');
       setDate(getTodayStr());
       setTime('10:00');
-      setPayment('Pix');
+      setPayment('PIX');
     }
   }, [isOpen, services, barbers]);
 
@@ -158,8 +186,9 @@ export function NewBookingModal({
             onChange={(e) => setPayment(e.target.value as PaymentMethod)}
             className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
           >
-            <option value="Pix">Pix</option>
-            <option value="Cartão">Cartão</option>
+            <option value="PIX">PIX</option>
+            <option value="Cartão Débito">Cartão Débito</option>
+            <option value="Cartão Crédito">Cartão Crédito</option>
             <option value="Dinheiro">Dinheiro</option>
           </select>
           <button
@@ -175,7 +204,680 @@ export function NewBookingModal({
 }
 
 /* ========================================================================= */
-/* 2. MODAL SERVIÇO                                                          */
+/* 2. MODAL FINALIZAR ATENDIMENTO (PAGAMENTO + CONTA DE DESTINO)             */
+/* ========================================================================= */
+interface CompleteAppointmentModalProps {
+  appointment: AppointmentItem | null;
+  bankAccounts: BankAccountItem[];
+  onClose: () => void;
+  onConfirm: (appointmentId: string, payment: PaymentMethod, bankAccountId: string) => void;
+  onGoToCreateAccount: () => void;
+}
+
+export function CompleteAppointmentModal({
+  appointment,
+  bankAccounts,
+  onClose,
+  onConfirm,
+  onGoToCreateAccount,
+}: CompleteAppointmentModalProps) {
+  const [payment, setPayment] = useState<PaymentMethod>('PIX');
+  const [bankAccountId, setBankAccountId] = useState('');
+
+  useEffect(() => {
+    if (appointment) {
+      const normalized: PaymentMethod =
+        appointment.payment === 'Pix'
+          ? 'PIX'
+          : appointment.payment === 'Cartão'
+            ? 'Cartão Débito'
+            : appointment.payment || 'PIX';
+      setPayment(normalized);
+
+      const cashAcc = bankAccounts.find((b) => b.type === 'Dinheiro / Caixa');
+      const digitalAcc = bankAccounts.find((b) => b.type !== 'Dinheiro / Caixa');
+      if (normalized === 'Dinheiro' && cashAcc) {
+        setBankAccountId(cashAcc.id);
+      } else if (digitalAcc) {
+        setBankAccountId(digitalAcc.id);
+      } else {
+        setBankAccountId(bankAccounts[0]?.id || '');
+      }
+    }
+  }, [appointment, bankAccounts]);
+
+  if (!appointment) return null;
+
+  const handleSelectPayment = (method: PaymentMethod) => {
+    setPayment(method);
+    const cashAcc = bankAccounts.find((b) => b.type === 'Dinheiro / Caixa');
+    const digitalAcc = bankAccounts.find((b) => b.type !== 'Dinheiro / Caixa');
+    if (method === 'Dinheiro' && cashAcc) {
+      setBankAccountId(cashAcc.id);
+    } else if (method !== 'Dinheiro' && digitalAcc) {
+      setBankAccountId(digitalAcc.id);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bankAccountId) return;
+    onConfirm(appointment.id, payment, bankAccountId);
+  };
+
+  return (
+    <div
+      id="modal-complete-appointment"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4 border border-amber-500/30 fade-in">
+        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl gold-gradient text-black flex items-center justify-center font-bold">
+              <i className="fa-solid fa-cash-register" />
+            </div>
+            <div>
+              <h3 className="font-bold text-white">Finalizar Atendimento</h3>
+              <p className="text-xs text-gray-400">Escolha a forma de pagamento e conta</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <i className="fa-solid fa-xmark" />
+          </button>
+        </div>
+
+        <div className="bg-[#0B0C0E] border border-white/10 rounded-xl p-3.5 space-y-1.5 text-xs">
+          <div className="flex justify-between">
+            <span className="text-gray-400">Cliente:</span>
+            <strong className="text-white">{appointment.clientName}</strong>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-gray-400">Serviço:</span>
+            <span className="text-gray-200">{appointment.serviceName}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-gray-400">Barbeiro:</span>
+            <span className="text-gray-200">{appointment.barberName}</span>
+          </div>
+          <div className="flex justify-between pt-2 border-t border-white/10 text-sm">
+            <span className="text-gray-300 font-semibold">Valor a Receber:</span>
+            <strong className="text-emerald-400">{formatBRL(appointment.price)}</strong>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-gray-400 mb-2">
+              Forma de Pagamento *
+            </label>
+            <div className="grid grid-cols-2 gap-2.5">
+              {PAYMENT_OPTIONS.map((opt) => {
+                const selected = payment === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => handleSelectPayment(opt.value)}
+                    className={`p-3 rounded-xl border text-left text-xs font-semibold flex items-center gap-2.5 transition cursor-pointer ${
+                      selected
+                        ? 'bg-amber-500/20 border-amber-500 text-amber-400'
+                        : 'bg-[#0B0C0E] border-white/15 text-gray-300 hover:border-white/30'
+                    }`}
+                  >
+                    <i className={`fa-solid ${opt.icon} text-sm`} />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-gray-400 mb-1.5">
+              Em qual conta o valor irá cair? *
+            </label>
+            {bankAccounts.length === 0 ? (
+              <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-3 text-xs text-red-300 space-y-2">
+                <p>Nenhuma conta bancária ou caixa cadastrado.</p>
+                <button
+                  type="button"
+                  onClick={onGoToCreateAccount}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 text-black font-bold text-xs cursor-pointer"
+                >
+                  Cadastrar Conta Agora
+                </button>
+              </div>
+            ) : (
+              <select
+                required
+                value={bankAccountId}
+                onChange={(e) => setBankAccountId(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
+              >
+                {bankAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({acc.bankName}) — Saldo: {formatBRL(acc.balance)}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs sm:text-sm text-white cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={bankAccounts.length === 0}
+              className="flex-1 py-2.5 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm disabled:opacity-40 cursor-pointer"
+            >
+              <i className="fa-solid fa-check mr-1.5" /> Concluir &amp; Receber
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/* ========================================================================= */
+/* 3. MODAL CONTA BANCÁRIA                                                   */
+/* ========================================================================= */
+interface BankAccountModalProps {
+  isOpen: boolean;
+  editingAccount: BankAccountItem | null;
+  onClose: () => void;
+  onSave: (account: BankAccountItem, isEdit: boolean) => void;
+}
+
+export function BankAccountModal({
+  isOpen,
+  editingAccount,
+  onClose,
+  onSave,
+}: BankAccountModalProps) {
+  const [name, setName] = useState('');
+  const [bankName, setBankName] = useState('');
+  const [type, setType] = useState<BankAccountType>('Conta Corrente');
+  const [balance, setBalance] = useState('0');
+
+  useEffect(() => {
+    if (isOpen) {
+      setName(editingAccount ? editingAccount.name : '');
+      setBankName(editingAccount ? editingAccount.bankName : '');
+      setType(editingAccount ? editingAccount.type : 'Conta Corrente');
+      setBalance(editingAccount ? String(editingAccount.balance) : '0');
+    }
+  }, [isOpen, editingAccount]);
+
+  if (!isOpen) return null;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSave(
+      {
+        id: editingAccount ? editingAccount.id : 'bk' + Date.now(),
+        name: name.trim(),
+        bankName: bankName.trim(),
+        type,
+        balance: parseFloat(balance) || 0,
+      },
+      Boolean(editingAccount)
+    );
+  };
+
+  return (
+    <div
+      id="modal-bank-account"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4">
+        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+          <h3 className="font-bold text-white">
+            {editingAccount ? 'Editar Conta Bancária' : 'Nova Conta Bancária'}
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <i className="fa-solid fa-xmark" />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <div>
+            <label className="block text-xs text-gray-400 mb-1">Nome da Conta *</label>
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Ex: Conta Nubank PJ ou Caixa Físico"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-gray-400 mb-1">Banco / Instituição *</label>
+            <input
+              type="text"
+              required
+              value={bankName}
+              onChange={(e) => setBankName(e.target.value)}
+              placeholder="Ex: Nubank, Banco Inter, Stone, Espécie..."
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">Tipo</label>
+              <select
+                value={type}
+                onChange={(e) => setType(e.target.value as BankAccountType)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2.5 text-sm text-white"
+              >
+                {ACCOUNT_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">
+                {editingAccount ? 'Saldo Atual (R$)' : 'Saldo Inicial (R$)'}
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                required
+                value={balance}
+                onChange={(e) => setBalance(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
+          </div>
+          <button
+            type="submit"
+            className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
+          >
+            Salvar Conta Bancária
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/* ========================================================================= */
+/* 4. MODAL DESPESA / CONTA A PAGAR                                          */
+/* ========================================================================= */
+interface ExpenseModalProps {
+  isOpen: boolean;
+  editingExpense: ExpenseItem | null;
+  bankAccounts: BankAccountItem[];
+  onClose: () => void;
+  onSave: (data: {
+    expense: ExpenseItem;
+    isEdit: boolean;
+    deductAccountId?: string;
+  }) => void;
+}
+
+export function ExpenseModal({
+  isOpen,
+  editingExpense,
+  bankAccounts,
+  onClose,
+  onSave,
+}: ExpenseModalProps) {
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState<ExpenseCategory>('Outros');
+  const [amount, setAmount] = useState('');
+  const [dueDate, setDueDate] = useState(getTodayStr());
+  const [notes, setNotes] = useState('');
+  const [markAsPaidNow, setMarkAsPaidNow] = useState(false);
+  const [bankAccountId, setBankAccountId] = useState('');
+
+  useEffect(() => {
+    if (isOpen) {
+      setDescription(editingExpense ? editingExpense.description : '');
+      setCategory(editingExpense ? editingExpense.category : 'Outros');
+      setAmount(editingExpense ? String(editingExpense.amount) : '');
+      setDueDate(editingExpense ? editingExpense.dueDate : getTodayStr());
+      setNotes(editingExpense?.notes || '');
+      setMarkAsPaidNow(false);
+      setBankAccountId(bankAccounts[0]?.id || '');
+    }
+  }, [isOpen, editingExpense, bankAccounts]);
+
+  if (!isOpen) return null;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const numericAmount = parseFloat(amount) || 0;
+    const isAlreadyPaid = !editingExpense && markAsPaidNow && Boolean(bankAccountId);
+    const chosenAcc = bankAccounts.find((b) => b.id === bankAccountId);
+
+    const expense: ExpenseItem = {
+      id: editingExpense ? editingExpense.id : 'ex' + Date.now(),
+      description: description.trim(),
+      category,
+      amount: numericAmount,
+      dueDate,
+      notes: notes.trim(),
+      status: editingExpense ? editingExpense.status : isAlreadyPaid ? 'Pago' : 'Pendente',
+      paidDate: editingExpense
+        ? editingExpense.paidDate
+        : isAlreadyPaid
+          ? getTodayStr()
+          : undefined,
+      bankAccountId: editingExpense
+        ? editingExpense.bankAccountId
+        : isAlreadyPaid
+          ? chosenAcc?.id
+          : undefined,
+      bankAccountName: editingExpense
+        ? editingExpense.bankAccountName
+        : isAlreadyPaid
+          ? chosenAcc?.name
+          : undefined,
+    };
+
+    onSave({
+      expense,
+      isEdit: Boolean(editingExpense),
+      deductAccountId: isAlreadyPaid ? bankAccountId : undefined,
+    });
+  };
+
+  return (
+    <div
+      id="modal-expense"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4">
+        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+          <h3 className="font-bold text-white">
+            {editingExpense ? 'Editar Despesa' : 'Nova Despesa / Conta a Pagar'}
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <i className="fa-solid fa-xmark" />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <div>
+            <label className="block text-xs text-gray-400 mb-1">Descrição da Despesa *</label>
+            <input
+              type="text"
+              required
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Ex: Conta de Energia, Aluguel, Pomadas..."
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-gray-400 mb-1">Categoria *</label>
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value as ExpenseCategory)}
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            >
+              {EXPENSE_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">Valor (R$) *</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                required
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="0,00"
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">Data de Vencimento *</label>
+              <input
+                type="date"
+                required
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs text-gray-400 mb-1">Observações (opcional)</label>
+            <input
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Detalhes do fornecedor ou boleto..."
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+
+          {!editingExpense && bankAccounts.length > 0 && (
+            <div className="bg-[#0B0C0E] border border-white/10 rounded-xl p-3 space-y-2.5">
+              <label className="flex items-center gap-2 text-xs font-semibold text-gray-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={markAsPaidNow}
+                  onChange={(e) => setMarkAsPaidNow(e.target.checked)}
+                  className="accent-amber-500 w-4 h-4"
+                />
+                <span>Dar baixa imediata (já foi paga agora)</span>
+              </label>
+              {markAsPaidNow && (
+                <div>
+                  <label className="block text-[11px] text-gray-400 mb-1">
+                    De qual conta o dinheiro saiu?
+                  </label>
+                  <select
+                    value={bankAccountId}
+                    onChange={(e) => setBankAccountId(e.target.value)}
+                    className="w-full bg-[#13151A] border border-white/15 rounded-lg px-3 py-2 text-xs text-white"
+                  >
+                    {bankAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} — Saldo: {formatBRL(acc.balance)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
+          >
+            {editingExpense
+              ? 'Salvar Alterações'
+              : markAsPaidNow
+                ? 'Registrar Despesa Paga'
+                : 'Gerar Conta a Pagar'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/* ========================================================================= */
+/* 5. MODAL DAR BAIXA EM DESPESA (SELECIONAR CONTA DE SAÍDA)                 */
+/* ========================================================================= */
+interface PayExpenseModalProps {
+  expense: ExpenseItem | null;
+  bankAccounts: BankAccountItem[];
+  onClose: () => void;
+  onConfirm: (expenseId: string, bankAccountId: string, paidDate: string) => void;
+  onGoToCreateAccount: () => void;
+}
+
+export function PayExpenseModal({
+  expense,
+  bankAccounts,
+  onClose,
+  onConfirm,
+  onGoToCreateAccount,
+}: PayExpenseModalProps) {
+  const [bankAccountId, setBankAccountId] = useState('');
+  const [paidDate, setPaidDate] = useState(getTodayStr());
+
+  useEffect(() => {
+    if (expense) {
+      setBankAccountId(bankAccounts[0]?.id || '');
+      setPaidDate(getTodayStr());
+    }
+  }, [expense, bankAccounts]);
+
+  if (!expense) return null;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bankAccountId) return;
+    onConfirm(expense.id, bankAccountId, paidDate);
+  };
+
+  return (
+    <div
+      id="modal-pay-expense"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4 border border-amber-500/30 fade-in">
+        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold">
+              <i className="fa-solid fa-money-check-dollar" />
+            </div>
+            <div>
+              <h3 className="font-bold text-white">Dar Baixa em Despesa</h3>
+              <p className="text-xs text-gray-400">Informe a conta de onde o valor saiu</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <i className="fa-solid fa-xmark" />
+          </button>
+        </div>
+
+        <div className="bg-[#0B0C0E] border border-white/10 rounded-xl p-3.5 space-y-1.5 text-xs">
+          <div className="flex justify-between gap-2">
+            <span className="text-gray-400">Despesa:</span>
+            <strong className="text-white text-right">{expense.description}</strong>
+          </div>
+          <div className="flex justify-between gap-2">
+            <span className="text-gray-400">Categoria:</span>
+            <span className="text-gray-200">{expense.category}</span>
+          </div>
+          <div className="flex justify-between gap-2">
+            <span className="text-gray-400">Vencimento:</span>
+            <span className="text-gray-200">
+              {expense.dueDate.split('-').reverse().join('/')}
+            </span>
+          </div>
+          <div className="flex justify-between pt-2 border-t border-white/10 text-sm">
+            <span className="text-gray-300 font-semibold">Valor a Pagar:</span>
+            <strong className="text-red-400">{formatBRL(expense.amount)}</strong>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-gray-400 mb-1.5">
+              Data do Pagamento *
+            </label>
+            <input
+              type="date"
+              required
+              value={paidDate}
+              onChange={(e) => setPaidDate(e.target.value)}
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-gray-400 mb-1.5">
+              De qual conta o dinheiro saiu? *
+            </label>
+            {bankAccounts.length === 0 ? (
+              <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-3 text-xs text-red-300 space-y-2">
+                <p>Nenhuma conta bancária ou caixa cadastrado.</p>
+                <button
+                  type="button"
+                  onClick={onGoToCreateAccount}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 text-black font-bold text-xs cursor-pointer"
+                >
+                  Cadastrar Conta Agora
+                </button>
+              </div>
+            ) : (
+              <select
+                required
+                value={bankAccountId}
+                onChange={(e) => setBankAccountId(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
+              >
+                {bankAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({acc.bankName}) — Saldo: {formatBRL(acc.balance)}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs sm:text-sm text-white cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={bankAccounts.length === 0}
+              className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm disabled:opacity-40 cursor-pointer"
+            >
+              <i className="fa-solid fa-check mr-1.5" /> Confirmar Baixa
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/* ========================================================================= */
+/* 6. MODAL SERVIÇO                                                          */
 /* ========================================================================= */
 interface ServiceModalProps {
   isOpen: boolean;
@@ -288,7 +990,7 @@ export function ServiceModal({
 }
 
 /* ========================================================================= */
-/* 3. MODAL BARBEIRO                                                         */
+/* 7. MODAL BARBEIRO                                                         */
 /* ========================================================================= */
 interface BarberModalProps {
   isOpen: boolean;
@@ -390,7 +1092,7 @@ export function BarberModal({
 }
 
 /* ========================================================================= */
-/* 4. MODAL CONFIRMAR EXCLUSÃO DE BARBEIRO                                   */
+/* 8. MODAL CONFIRMAR EXCLUSÃO DE BARBEIRO                                   */
 /* ========================================================================= */
 interface DeleteBarberModalProps {
   barber: BarberItem | null;
@@ -488,7 +1190,7 @@ export function DeleteBarberModal({
 }
 
 /* ========================================================================= */
-/* 5. MODAL CONFIRMAR EXCLUSÃO DE CLIENTE                                    */
+/* 9. MODAL CONFIRMAR EXCLUSÃO DE CLIENTE                                    */
 /* ========================================================================= */
 interface DeleteClientModalProps {
   client: ClientItem | null;

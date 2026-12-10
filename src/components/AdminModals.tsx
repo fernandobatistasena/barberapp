@@ -526,10 +526,21 @@ interface ExpenseModalProps {
   bankAccounts: BankAccountItem[];
   onClose: () => void;
   onSave: (data: {
-    expense: ExpenseItem;
+    expenses: ExpenseItem[];
     isEdit: boolean;
     deductAccountId?: string;
   }) => void;
+}
+
+function addMonthsToDateStr(dateStr: string, monthsToAdd: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  if (!y || !m || !d) return dateStr;
+  const targetMonthIndex = m - 1 + monthsToAdd;
+  const targetYear = y + Math.floor(targetMonthIndex / 12);
+  const targetMonth = ((targetMonthIndex % 12) + 12) % 12;
+  const maxDayInMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
+  const clampedDay = Math.min(d, maxDayInMonth);
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
 }
 
 export function ExpenseModal({
@@ -543,6 +554,7 @@ export function ExpenseModal({
   const [category, setCategory] = useState<ExpenseCategory>('Outros');
   const [amount, setAmount] = useState('');
   const [dueDate, setDueDate] = useState(getTodayStr());
+  const [installments, setInstallments] = useState('1');
   const [notes, setNotes] = useState('');
   const [markAsPaidNow, setMarkAsPaidNow] = useState(false);
   const [bankAccountId, setBankAccountId] = useState('');
@@ -553,6 +565,7 @@ export function ExpenseModal({
       setCategory(editingExpense ? editingExpense.category : 'Outros');
       setAmount(editingExpense ? String(editingExpense.amount) : '');
       setDueDate(editingExpense ? editingExpense.dueDate : getTodayStr());
+      setInstallments('1');
       setNotes(editingExpense?.notes || '');
       setMarkAsPaidNow(false);
       setBankAccountId(bankAccounts[0]?.id || '');
@@ -561,41 +574,79 @@ export function ExpenseModal({
 
   if (!isOpen) return null;
 
+  const numericAmount = parseFloat(amount) || 0;
+  const parsedInstallments = Math.max(1, Math.min(60, parseInt(installments, 10) || 1));
+  const showInstallmentsField = !editingExpense && !markAsPaidNow;
+  const perInstallmentPreview = parsedInstallments > 1 ? numericAmount / parsedInstallments : numericAmount;
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const numericAmount = parseFloat(amount) || 0;
     const isAlreadyPaid = !editingExpense && markAsPaidNow && Boolean(bankAccountId);
     const chosenAcc = bankAccounts.find((b) => b.id === bankAccountId);
 
-    const expense: ExpenseItem = {
-      id: editingExpense ? editingExpense.id : 'ex' + Date.now(),
-      description: description.trim(),
-      category,
-      amount: numericAmount,
-      dueDate,
-      notes: notes.trim(),
-      status: editingExpense ? editingExpense.status : isAlreadyPaid ? 'Pago' : 'Pendente',
-      paidDate: editingExpense
-        ? editingExpense.paidDate
-        : isAlreadyPaid
-          ? getTodayStr()
-          : undefined,
-      bankAccountId: editingExpense
-        ? editingExpense.bankAccountId
-        : isAlreadyPaid
-          ? chosenAcc?.id
-          : undefined,
-      bankAccountName: editingExpense
-        ? editingExpense.bankAccountName
-        : isAlreadyPaid
-          ? chosenAcc?.name
-          : undefined,
-    };
+    if (editingExpense) {
+      const updatedExpense: ExpenseItem = {
+        ...editingExpense,
+        description: description.trim(),
+        category,
+        amount: numericAmount,
+        dueDate,
+        notes: notes.trim(),
+      };
+      onSave({
+        expenses: [updatedExpense],
+        isEdit: true,
+      });
+      return;
+    }
+
+    if (isAlreadyPaid || parsedInstallments <= 1) {
+      const singleExpense: ExpenseItem = {
+        id: 'ex' + Date.now(),
+        description: description.trim(),
+        category,
+        amount: numericAmount,
+        dueDate,
+        notes: notes.trim(),
+        status: isAlreadyPaid ? 'Pago' : 'Pendente',
+        paidDate: isAlreadyPaid ? getTodayStr() : undefined,
+        bankAccountId: isAlreadyPaid ? chosenAcc?.id : undefined,
+        bankAccountName: isAlreadyPaid ? chosenAcc?.name : undefined,
+      };
+
+      onSave({
+        expenses: [singleExpense],
+        isEdit: false,
+        deductAccountId: isAlreadyPaid ? bankAccountId : undefined,
+      });
+      return;
+    }
+
+    // Multiple installments (contas a pagar mensais)
+    const totalCents = Math.round(numericAmount * 100);
+    const baseCents = Math.floor(totalCents / parsedInstallments);
+    const remainderCents = totalCents - baseCents * parsedInstallments;
+    const baseTimestamp = Date.now();
+
+    const generatedExpenses: ExpenseItem[] = Array.from(
+      { length: parsedInstallments },
+      (_, idx) => {
+        const installmentAmount = (baseCents + (idx === 0 ? remainderCents : 0)) / 100;
+        return {
+          id: `ex${baseTimestamp}_${idx + 1}`,
+          description: `${description.trim()} (${idx + 1}/${parsedInstallments})`,
+          category,
+          amount: installmentAmount,
+          dueDate: addMonthsToDateStr(dueDate, idx),
+          notes: notes.trim(),
+          status: 'Pendente',
+        };
+      }
+    );
 
     onSave({
-      expense,
-      isEdit: Boolean(editingExpense),
-      deductAccountId: isAlreadyPaid ? bankAccountId : undefined,
+      expenses: generatedExpenses,
+      isEdit: false,
     });
   };
 
@@ -645,7 +696,9 @@ export function ExpenseModal({
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-gray-400 mb-1">Valor (R$) *</label>
+              <label className="block text-xs text-gray-400 mb-1">
+                {showInstallmentsField && parsedInstallments > 1 ? 'Valor Total (R$) *' : 'Valor (R$) *'}
+              </label>
               <input
                 type="number"
                 step="0.01"
@@ -658,7 +711,11 @@ export function ExpenseModal({
               />
             </div>
             <div>
-              <label className="block text-xs text-gray-400 mb-1">Data de Vencimento *</label>
+              <label className="block text-xs text-gray-400 mb-1">
+                {showInstallmentsField && parsedInstallments > 1
+                  ? '1º Vencimento *'
+                  : 'Data de Vencimento *'}
+              </label>
               <input
                 type="date"
                 required
@@ -668,6 +725,29 @@ export function ExpenseModal({
               />
             </div>
           </div>
+
+          {showInstallmentsField && (
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">Número de Parcelas *</label>
+              <input
+                type="number"
+                id="expense-installments"
+                min={1}
+                max={60}
+                required
+                value={installments}
+                onChange={(e) => setInstallments(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+              {parsedInstallments > 1 && numericAmount > 0 && (
+                <p className="text-[11px] text-amber-400 mt-1">
+                  Serão geradas {parsedInstallments} parcelas mensais de{' '}
+                  <strong>{formatBRL(perInstallmentPreview)}</strong> cada.
+                </p>
+              )}
+            </div>
+          )}
+
           <div>
             <label className="block text-xs text-gray-400 mb-1">Observações (opcional)</label>
             <input
@@ -719,7 +799,9 @@ export function ExpenseModal({
               ? 'Salvar Alterações'
               : markAsPaidNow
                 ? 'Registrar Despesa Paga'
-                : 'Gerar Conta a Pagar'}
+                : parsedInstallments > 1
+                  ? `Gerar ${parsedInstallments} Parcelas a Pagar`
+                  : 'Gerar Conta a Pagar'}
           </button>
         </form>
       </div>

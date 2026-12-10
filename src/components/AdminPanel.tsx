@@ -53,7 +53,7 @@ interface AdminPanelProps {
   onSaveBankAccount: (account: BankAccountItem, isEdit: boolean) => void;
   onDeleteBankAccount: (id: string) => void;
   onSaveExpense: (data: {
-    expense: ExpenseItem;
+    expenses: ExpenseItem[];
     isEdit: boolean;
     deductAccountId?: string;
   }) => void;

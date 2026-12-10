@@ -379,19 +379,22 @@ export default function App() {
   };
 
   const handleSaveExpense = (data: {
-    expense: ExpenseItem;
+    expenses: ExpenseItem[];
     isEdit: boolean;
     deductAccountId?: string;
   }) => {
+    const firstExpense = data.expenses[0];
+    if (!firstExpense) return;
+
     updateState((prev) => ({
       ...prev,
       expenses: data.isEdit
-        ? prev.expenses.map((e) => (e.id === data.expense.id ? data.expense : e))
-        : [...prev.expenses, data.expense],
+        ? prev.expenses.map((e) => (e.id === firstExpense.id ? firstExpense : e))
+        : [...prev.expenses, ...data.expenses],
       bankAccounts: data.deductAccountId
         ? prev.bankAccounts.map((b) =>
             b.id === data.deductAccountId
-              ? { ...b, balance: Number(b.balance) - Number(data.expense.amount) }
+              ? { ...b, balance: Number(b.balance) - Number(firstExpense.amount) }
               : b
           )
         : prev.bankAccounts,
@@ -401,7 +404,9 @@ export default function App() {
         ? 'Despesa atualizada!'
         : data.deductAccountId
           ? 'Despesa paga e debitada da conta!'
-          : 'Conta a pagar gerada!'
+          : data.expenses.length > 1
+            ? `${data.expenses.length} parcelas de contas a pagar geradas!`
+            : 'Conta a pagar gerada!'
     );
   };
 

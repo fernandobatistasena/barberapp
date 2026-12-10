@@ -125,6 +125,8 @@ export function AdminPanel({
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>('resumo');
   const todayStr = getTodayStr();
+  const currentMonthStr = todayStr.slice(0, 7);
+  const [dashboardMonth, setDashboardMonth] = useState<string>(currentMonthStr);
 
   // Agenda filters
   const [agendaDateFilter, setAgendaDateFilter] = useState('');
@@ -188,7 +190,26 @@ export function AdminPanel({
     .filter((a) => a.date === todayStr && a.status !== 'Cancelado')
     .sort((a, b) => a.time.localeCompare(b.time));
   const todayRev = todayAppts.reduce((sum, a) => sum + Number(a.price), 0);
-  const completedAll = state.appointments.filter((a) => a.status === 'Concluído').length;
+  const completedApptsList = state.appointments.filter((a) => a.status === 'Concluído');
+  const completedAll = completedApptsList.length;
+
+  const totalAppointmentsRev = completedApptsList.reduce((s, a) => s + Number(a.price), 0);
+  const totalManualIncomeAll = state.financialEntries
+    .filter((f) => f.type === 'Entrada')
+    .reduce((s, f) => s + Number(f.amount), 0);
+  const overallRevenue = totalAppointmentsRev + totalManualIncomeAll;
+  const averageTicket = completedAll > 0 ? overallRevenue / completedAll : 0;
+
+  const activeDashboardMonth = dashboardMonth || currentMonthStr;
+  const monthCompletedAppts = completedApptsList.filter((a) =>
+    a.date.startsWith(activeDashboardMonth)
+  );
+  const monthManualIncomes = state.financialEntries.filter(
+    (f) => f.type === 'Entrada' && f.date.startsWith(activeDashboardMonth)
+  );
+  const monthRevenue =
+    monthCompletedAppts.reduce((s, a) => s + Number(a.price), 0) +
+    monthManualIncomes.reduce((s, f) => s + Number(f.amount), 0);
 
   // Filtered agenda appointments
   const filteredAgenda = state.appointments
@@ -661,43 +682,84 @@ export function AdminPanel({
           {/* ABA: DASHBOARD */}
           {activeTab === 'dashboard' && (
             <div id="tab-dashboard" className="admin-tab space-y-6 fade-in">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 <div className="card-surface rounded-2xl p-5">
                   <div className="flex items-center justify-between text-gray-400 text-xs font-semibold uppercase">
                     <span>Agendamentos Hoje</span>
                     <i className="fa-solid fa-calendar-day text-amber-400 text-base" />
                   </div>
-                  <p id="kpi-today-count" className="text-3xl font-bold text-white mt-2">
+                  <p id="kpi-today-count" className="text-3xl font-bold text-white mt-2 tabular-nums">
                     {todayAppts.length}
                   </p>
                   <p className="text-xs text-gray-400 mt-1">Horários marcados para hoje</p>
                 </div>
+
                 <div className="card-surface rounded-2xl p-5">
                   <div className="flex items-center justify-between text-gray-400 text-xs font-semibold uppercase">
                     <span>Faturamento Hoje</span>
                     <i className="fa-solid fa-sack-dollar text-emerald-400 text-base" />
                   </div>
-                  <p id="kpi-today-rev" className="text-3xl font-bold text-emerald-400 mt-2">
+                  <p id="kpi-today-rev" className="text-3xl font-bold text-emerald-400 mt-2 tabular-nums">
                     {formatBRL(todayRev)}
                   </p>
                   <p className="text-xs text-gray-400 mt-1">Concluídos + Confirmados</p>
                 </div>
+
+                <div className="card-surface rounded-2xl p-5">
+                  <div className="flex items-center justify-between gap-2 text-gray-400 text-xs font-semibold uppercase">
+                    <span>Faturamento no Mês</span>
+                    <input
+                      type="month"
+                      id="kpi-month-picker"
+                      aria-label="Selecionar mês do faturamento"
+                      value={activeDashboardMonth}
+                      onChange={(e) => setDashboardMonth(e.target.value || currentMonthStr)}
+                      className="bg-[#0B0C0E] border border-white/15 rounded-lg px-2 py-0.5 text-[11px] font-medium text-amber-400 normal-case focus:outline-none focus:border-amber-500 [color-scheme:dark]"
+                    />
+                  </div>
+                  <p id="kpi-month-rev" className="text-3xl font-bold text-emerald-400 mt-2 tabular-nums">
+                    {formatBRL(monthRevenue)}
+                  </p>
+                  <p className="text-xs text-gray-400 mt-1">
+                    {monthCompletedAppts.length} atendimento(s) concluído(s)
+                    {monthManualIncomes.length > 0
+                      ? ` · ${monthManualIncomes.length} entrada(s)`
+                      : ''}
+                  </p>
+                </div>
+
                 <div className="card-surface rounded-2xl p-5">
                   <div className="flex items-center justify-between text-gray-400 text-xs font-semibold uppercase">
                     <span>Atendimentos Concluídos</span>
                     <i className="fa-solid fa-circle-check text-sky-400 text-base" />
                   </div>
-                  <p id="kpi-completed-count" className="text-3xl font-bold text-white mt-2">
+                  <p id="kpi-completed-count" className="text-3xl font-bold text-white mt-2 tabular-nums">
                     {completedAll}
                   </p>
                   <p className="text-xs text-gray-400 mt-1">Total histórico finalizado</p>
                 </div>
+
+                <div className="card-surface rounded-2xl p-5">
+                  <div className="flex items-center justify-between text-gray-400 text-xs font-semibold uppercase">
+                    <span>Ticket Médio</span>
+                    <i className="fa-solid fa-receipt text-amber-400 text-base" />
+                  </div>
+                  <p id="kpi-avg-ticket" className="text-3xl font-bold text-amber-400 mt-2 tabular-nums">
+                    {formatBRL(averageTicket)}
+                  </p>
+                  <p className="text-xs text-gray-400 mt-1 tabular-nums">
+                    {completedAll > 0
+                      ? `${formatBRL(overallRevenue)} ÷ ${completedAll} atendimento(s)`
+                      : 'Sem atendimentos concluídos'}
+                  </p>
+                </div>
+
                 <div className="card-surface rounded-2xl p-5">
                   <div className="flex items-center justify-between text-gray-400 text-xs font-semibold uppercase">
                     <span>Base de Clientes</span>
                     <i className="fa-solid fa-users text-purple-400 text-base" />
                   </div>
-                  <p id="kpi-clients-count" className="text-3xl font-bold text-white mt-2">
+                  <p id="kpi-clients-count" className="text-3xl font-bold text-white mt-2 tabular-nums">
                     {state.clients.length}
                   </p>
                   <p className="text-xs text-gray-400 mt-1">Clientes cadastrados</p>

@@ -4,6 +4,7 @@ import {
   BankAccountItem,
   BankAccountType,
   BarberItem,
+  CategoryKind,
   ClientItem,
   ExpenseCategory,
   ExpenseItem,
@@ -560,8 +561,6 @@ export function ExpenseModal({
   const [amount, setAmount] = useState('');
   const [dueDate, setDueDate] = useState(getTodayStr());
   const [installments, setInstallments] = useState('1');
-  const [notes, setNotes] = useState('');
-  const [markAsPaidNow, setMarkAsPaidNow] = useState(false);
   const [bankAccountId, setBankAccountId] = useState('');
   const [paidDate, setPaidDate] = useState(getTodayStr());
 
@@ -572,8 +571,6 @@ export function ExpenseModal({
       setAmount(editingExpense ? String(editingExpense.amount) : '');
       setDueDate(editingExpense ? editingExpense.dueDate : getTodayStr());
       setInstallments('1');
-      setNotes(editingExpense?.notes || '');
-      setMarkAsPaidNow(false);
       setBankAccountId(editingExpense?.bankAccountId || bankAccounts[0]?.id || '');
       setPaidDate(editingExpense?.paidDate || getTodayStr());
     }
@@ -594,12 +591,11 @@ export function ExpenseModal({
 
   const numericAmount = parseFloat(amount) || 0;
   const parsedInstallments = Math.max(1, Math.min(60, parseInt(installments, 10) || 1));
-  const showInstallmentsField = !editingExpense && !markAsPaidNow;
+  const showInstallmentsField = !editingExpense;
   const perInstallmentPreview = parsedInstallments > 1 ? numericAmount / parsedInstallments : numericAmount;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const isAlreadyPaid = !editingExpense && markAsPaidNow && Boolean(bankAccountId);
     const chosenAcc = bankAccounts.find((b) => b.id === bankAccountId);
 
     if (editingExpense) {
@@ -610,7 +606,6 @@ export function ExpenseModal({
         category,
         amount: numericAmount,
         dueDate,
-        notes: notes.trim(),
         paidDate: isEditingPaid ? paidDate : editingExpense.paidDate,
         bankAccountId: isEditingPaid
           ? chosenAcc?.id || editingExpense.bankAccountId
@@ -626,24 +621,19 @@ export function ExpenseModal({
       return;
     }
 
-    if (isAlreadyPaid || parsedInstallments <= 1) {
+    if (parsedInstallments <= 1) {
       const singleExpense: ExpenseItem = {
         id: 'ex' + Date.now(),
         description: description.trim(),
         category,
         amount: numericAmount,
         dueDate,
-        notes: notes.trim(),
-        status: isAlreadyPaid ? 'Pago' : 'Pendente',
-        paidDate: isAlreadyPaid ? getTodayStr() : undefined,
-        bankAccountId: isAlreadyPaid ? chosenAcc?.id : undefined,
-        bankAccountName: isAlreadyPaid ? chosenAcc?.name : undefined,
+        status: 'Pendente',
       };
 
       onSave({
         expenses: [singleExpense],
         isEdit: false,
-        deductAccountId: isAlreadyPaid ? bankAccountId : undefined,
       });
       return;
     }
@@ -664,7 +654,6 @@ export function ExpenseModal({
           category,
           amount: installmentAmount,
           dueDate: addMonthsToDateStr(dueDate, idx),
-          notes: notes.trim(),
           status: 'Pendente',
         };
       }
@@ -684,7 +673,7 @@ export function ExpenseModal({
       <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4">
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <h3 className="font-bold text-white">
-            {editingExpense ? 'Editar Despesa' : 'Nova Despesa / Conta a Pagar'}
+            {editingExpense ? 'Editar Conta a Pagar' : 'Nova Conta a Pagar'}
           </h3>
           <button
             type="button"
@@ -696,7 +685,7 @@ export function ExpenseModal({
         </div>
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
-            <label className="block text-xs text-gray-400 mb-1">Descrição da Despesa *</label>
+            <label className="block text-xs text-gray-400 mb-1">Descrição *</label>
             <input
               type="text"
               required
@@ -785,22 +774,11 @@ export function ExpenseModal({
             </div>
           )}
 
-          <div>
-            <label className="block text-xs text-gray-400 mb-1">Observações (opcional)</label>
-            <input
-              type="text"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Detalhes do fornecedor ou boleto..."
-              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-            />
-          </div>
-
           {editingExpense && editingExpense.status === 'Pago' && bankAccounts.length > 0 && (
             <div className="bg-[#0B0C0E] border border-white/10 rounded-xl p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-emerald-400">
-                  Despesa Paga (ajuste automático de saldo)
+                  Conta Paga (ajuste automático de saldo)
                 </span>
               </div>
               <div>
@@ -842,60 +820,15 @@ export function ExpenseModal({
             </div>
           )}
 
-          {!editingExpense && bankAccounts.length > 0 && (
-            <div className="bg-[#0B0C0E] border border-white/10 rounded-xl p-3 space-y-2.5">
-              <label className="flex items-center gap-2 text-xs font-semibold text-gray-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={markAsPaidNow}
-                  onChange={(e) => setMarkAsPaidNow(e.target.checked)}
-                  className="accent-amber-500 w-4 h-4"
-                />
-                <span>Dar baixa imediata (já foi paga agora)</span>
-              </label>
-              {markAsPaidNow && (
-                <div>
-                  <label className="block text-[11px] text-gray-400 mb-1.5">
-                    De qual conta o dinheiro saiu?
-                  </label>
-                  <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                    {bankAccounts.map((acc) => {
-                      const selected = bankAccountId === acc.id;
-                      return (
-                        <button
-                          key={acc.id}
-                          type="button"
-                          onClick={() => setBankAccountId(acc.id)}
-                          className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
-                            selected
-                              ? 'bg-amber-500/20 border-amber-500 text-white'
-                              : 'bg-[#13151A] border-white/15 text-gray-300 hover:border-white/30'
-                          }`}
-                        >
-                          <span className="font-semibold text-xs truncate">{acc.name}</span>
-                          <span className="text-[11px] text-gray-400 shrink-0 tabular-nums">
-                            {formatBRL(acc.balance)}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
           <button
             type="submit"
             className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
           >
             {editingExpense
               ? 'Salvar Alterações'
-              : markAsPaidNow
-                ? 'Registrar Despesa Paga'
-                : parsedInstallments > 1
-                  ? `Gerar ${parsedInstallments} Parcelas a Pagar`
-                  : 'Gerar Conta a Pagar'}
+              : parsedInstallments > 1
+                ? `Gerar ${parsedInstallments} Parcelas a Pagar`
+                : 'Gerar Conta a Pagar'}
           </button>
         </form>
       </div>
@@ -1473,34 +1406,38 @@ export function DeleteClientModal({
 }
 
 /* ========================================================================= */
-/* 10. MODAL CATEGORIA DE DESPESA (INCLUIR / EDITAR)                         */
+/* 10. MODAL CATEGORIA (RECEITA / DESPESA - INCLUIR / EDITAR)                */
 /* ========================================================================= */
 interface ExpenseCategoryModalProps {
   isOpen: boolean;
-  editingCategory: string | null;
+  editingCategory: { name: string; kind: CategoryKind } | null;
+  defaultKind?: CategoryKind;
   onClose: () => void;
-  onSave: (newName: string, oldName?: string) => boolean;
+  onSave: (newName: string, kind: CategoryKind, oldName?: string) => boolean;
 }
 
 export function ExpenseCategoryModal({
   isOpen,
   editingCategory,
+  defaultKind = 'Despesa',
   onClose,
   onSave,
 }: ExpenseCategoryModalProps) {
   const [name, setName] = useState('');
+  const [kind, setKind] = useState<CategoryKind>(defaultKind);
 
   useEffect(() => {
     if (isOpen) {
-      setName(editingCategory || '');
+      setName(editingCategory ? editingCategory.name : '');
+      setKind(editingCategory ? editingCategory.kind : defaultKind);
     }
-  }, [isOpen, editingCategory]);
+  }, [isOpen, editingCategory, defaultKind]);
 
   if (!isOpen) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const ok = onSave(name.trim(), editingCategory || undefined);
+    const ok = onSave(name.trim(), kind, editingCategory?.name);
     if (ok) onClose();
   };
 
@@ -1522,7 +1459,49 @@ export function ExpenseCategoryModal({
             <i className="fa-solid fa-xmark" />
           </button>
         </div>
-        <form onSubmit={handleSubmit} className="space-y-3">
+        <form onSubmit={handleSubmit} className="space-y-3.5">
+          <div>
+            <label className="block text-xs text-gray-400 mb-1.5">Tipo da Categoria *</label>
+            {editingCategory ? (
+              <div className="px-3.5 py-2.5 rounded-xl bg-[#0B0C0E] border border-white/10 text-xs font-bold flex items-center gap-2">
+                <i
+                  className={`fa-solid ${
+                    kind === 'Receita'
+                      ? 'fa-arrow-down text-emerald-400'
+                      : 'fa-arrow-up text-red-400'
+                  }`}
+                />
+                <span className={kind === 'Receita' ? 'text-emerald-400' : 'text-red-400'}>
+                  {kind}
+                </span>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#0B0C0E] border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setKind('Receita')}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                    kind === 'Receita'
+                      ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                      : 'text-gray-400 hover:text-white'
+                  }`}
+                >
+                  <i className="fa-solid fa-arrow-down" /> Receita
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setKind('Despesa')}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                    kind === 'Despesa'
+                      ? 'bg-red-500/20 text-red-400 border border-red-500/40'
+                      : 'text-gray-400 hover:text-white'
+                  }`}
+                >
+                  <i className="fa-solid fa-arrow-up" /> Despesa
+                </button>
+              </div>
+            )}
+          </div>
           <div>
             <label className="block text-xs text-gray-400 mb-1">Nome da Categoria *</label>
             <input
@@ -1531,7 +1510,11 @@ export function ExpenseCategoryModal({
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Ex: Marketing, Equipamentos, Limpeza..."
+              placeholder={
+                kind === 'Receita'
+                  ? 'Ex: Venda de Pomadas, Pacote Mensal...'
+                  : 'Ex: Marketing, Equipamentos, Limpeza...'
+              }
               className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
             />
           </div>
@@ -1548,48 +1531,56 @@ export function ExpenseCategoryModal({
 }
 
 /* ========================================================================= */
-/* 11. MODAL GERENCIAR CATEGORIAS (ATALHO RÁPIDO SOBRE DESPESA)              */
+/* 11. MODAL GERENCIAR CATEGORIAS (ATALHO RÁPIDO RECEITA / DESPESA)          */
 /* ========================================================================= */
 interface ExpenseCategoriesManagerModalProps {
   isOpen: boolean;
-  categories: string[];
+  incomeCategories: string[];
+  expenseCategories: string[];
+  defaultKind?: CategoryKind;
   onClose: () => void;
-  onAddCategory: (name: string) => boolean;
-  onEditCategory: (oldName: string, newName: string) => boolean;
-  onDeleteCategory: (name: string) => void;
+  onAddCategory: (name: string, kind: CategoryKind) => boolean;
+  onEditCategory: (oldName: string, newName: string, kind: CategoryKind) => boolean;
+  onDeleteCategory: (name: string, kind: CategoryKind) => void;
 }
 
 export function ExpenseCategoriesManagerModal({
   isOpen,
-  categories,
+  incomeCategories,
+  expenseCategories,
+  defaultKind = 'Despesa',
   onClose,
   onAddCategory,
   onEditCategory,
   onDeleteCategory,
 }: ExpenseCategoriesManagerModalProps) {
+  const [activeKind, setActiveKind] = useState<CategoryKind>(defaultKind);
   const [newName, setNewName] = useState('');
   const [editingTarget, setEditingTarget] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState('');
 
   useEffect(() => {
     if (isOpen) {
+      setActiveKind(defaultKind);
       setNewName('');
       setEditingTarget(null);
       setEditingValue('');
     }
-  }, [isOpen]);
+  }, [isOpen, defaultKind]);
 
   if (!isOpen) return null;
 
+  const activeList = activeKind === 'Receita' ? incomeCategories : expenseCategories;
+
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
-    if (onAddCategory(newName.trim())) {
+    if (onAddCategory(newName.trim(), activeKind)) {
       setNewName('');
     }
   };
 
   const handleConfirmEdit = (oldName: string) => {
-    if (onEditCategory(oldName, editingValue.trim())) {
+    if (onEditCategory(oldName, editingValue.trim(), activeKind)) {
       setEditingTarget(null);
       setEditingValue('');
     }
@@ -1615,13 +1606,44 @@ export function ExpenseCategoriesManagerModal({
           </button>
         </div>
 
+        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#0B0C0E] border border-white/10">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveKind('Receita');
+              setEditingTarget(null);
+            }}
+            className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              activeKind === 'Receita'
+                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            <i className="fa-solid fa-arrow-down" /> Receita ({incomeCategories.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveKind('Despesa');
+              setEditingTarget(null);
+            }}
+            className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              activeKind === 'Despesa'
+                ? 'bg-red-500/20 text-red-400 border border-red-500/40'
+                : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            <i className="fa-solid fa-arrow-up" /> Despesa ({expenseCategories.length})
+          </button>
+        </div>
+
         <form onSubmit={handleAdd} className="flex gap-2">
           <input
             type="text"
             required
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            placeholder="Nova categoria..."
+            placeholder={`Nova categoria de ${activeKind.toLowerCase()}...`}
             className="flex-1 bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2 text-sm text-white"
           />
           <button
@@ -1632,8 +1654,8 @@ export function ExpenseCategoriesManagerModal({
           </button>
         </form>
 
-        <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
-          {categories.map((cat) => {
+        <div className="max-h-64 overflow-y-auto space-y-2 pr-1">
+          {activeList.map((cat) => {
             const isEditing = editingTarget === cat;
             return (
               <div
@@ -1681,7 +1703,7 @@ export function ExpenseCategoriesManagerModal({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onDeleteCategory(cat)}
+                        onClick={() => onDeleteCategory(cat, activeKind)}
                         title="Excluir"
                         className="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
                       >
@@ -1712,19 +1734,14 @@ export function ExpenseCategoriesManagerModal({
 /* ========================================================================= */
 /* 12. MODAL LANÇAMENTO FINANCEIRO (ENTRADA / SAÍDA MANUAL)                */
 /* ========================================================================= */
-const INCOME_CATEGORIES = [
-  'Venda de Produtos',
-  'Serviço Extra',
-  'Aporte / Depósito',
-  'Receita Diversa',
-];
-
 interface FinancialEntryModalProps {
   isOpen: boolean;
   editingEntry: FinancialEntryItem | null;
   bankAccounts: BankAccountItem[];
+  incomeCategories: string[];
   expenseCategories: string[];
   onClose: () => void;
+  onOpenCategoryManager?: (kind: CategoryKind) => void;
   onSave: (entry: FinancialEntryItem, isEdit: boolean) => void;
   onGoToCreateAccount: () => void;
 }
@@ -1733,8 +1750,10 @@ export function FinancialEntryModal({
   isOpen,
   editingEntry,
   bankAccounts,
+  incomeCategories,
   expenseCategories,
   onClose,
+  onOpenCategoryManager,
   onSave,
   onGoToCreateAccount,
 }: FinancialEntryModalProps) {
@@ -1745,7 +1764,6 @@ export function FinancialEntryModal({
   const [date, setDate] = useState(getTodayStr());
   const [payment, setPayment] = useState<PaymentMethod>('PIX');
   const [bankAccountId, setBankAccountId] = useState('');
-  const [notes, setNotes] = useState('');
 
   useEffect(() => {
     if (isOpen) {
@@ -1756,16 +1774,23 @@ export function FinancialEntryModal({
         editingEntry
           ? editingEntry.category
           : nextType === 'Entrada'
-            ? INCOME_CATEGORIES[0]
+            ? incomeCategories[0] || 'Receita Diversa'
             : expenseCategories[0] || 'Outros'
       );
       setAmount(editingEntry ? String(editingEntry.amount) : '');
       setDate(editingEntry ? editingEntry.date : getTodayStr());
       setPayment(editingEntry ? editingEntry.payment : 'PIX');
       setBankAccountId(editingEntry ? editingEntry.bankAccountId : bankAccounts[0]?.id || '');
-      setNotes(editingEntry?.notes || '');
     }
-  }, [isOpen, editingEntry, bankAccounts, expenseCategories]);
+  }, [isOpen, editingEntry, bankAccounts, incomeCategories, expenseCategories]);
+
+  useEffect(() => {
+    if (!isOpen || editingEntry) return;
+    const validList = type === 'Entrada' ? incomeCategories : expenseCategories;
+    if (validList.length > 0 && !validList.includes(category)) {
+      setCategory(validList[0]);
+    }
+  }, [isOpen, editingEntry, type, incomeCategories, expenseCategories, category]);
 
   if (!isOpen) return null;
 
@@ -1773,7 +1798,7 @@ export function FinancialEntryModal({
     type === 'Entrada'
       ? Array.from(
           new Set([
-            ...INCOME_CATEGORIES,
+            ...incomeCategories,
             ...(editingEntry && editingEntry.type === 'Entrada' ? [editingEntry.category] : []),
           ])
         )
@@ -1787,8 +1812,8 @@ export function FinancialEntryModal({
   const handleChangeType = (nextType: FinancialEntryType) => {
     setType(nextType);
     if (nextType === 'Entrada') {
-      if (!INCOME_CATEGORIES.includes(category)) {
-        setCategory(INCOME_CATEGORIES[0]);
+      if (!incomeCategories.includes(category)) {
+        setCategory(incomeCategories[0] || 'Receita Diversa');
       }
     } else if (!expenseCategories.includes(category)) {
       setCategory(expenseCategories[0] || 'Outros');
@@ -1821,7 +1846,6 @@ export function FinancialEntryModal({
       payment,
       bankAccountId: chosenAcc.id,
       bankAccountName: chosenAcc.name,
-      notes: notes.trim(),
     };
     onSave(entry, Boolean(editingEntry));
   };
@@ -1924,7 +1948,18 @@ export function FinancialEntryModal({
           </div>
 
           <div>
-            <label className="block text-xs text-gray-400 mb-1">Categoria</label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs text-gray-400">Categoria</label>
+              {onOpenCategoryManager && (
+                <button
+                  type="button"
+                  onClick={() => onOpenCategoryManager(type === 'Entrada' ? 'Receita' : 'Despesa')}
+                  className="text-[11px] text-amber-400 hover:underline font-medium flex items-center gap-1 cursor-pointer"
+                >
+                  <i className="fa-solid fa-tags" /> Gerenciar categorias
+                </button>
+              )}
+            </div>
             <select
               value={category}
               onChange={(e) => setCategory(e.target.value)}
@@ -2014,17 +2049,6 @@ export function FinancialEntryModal({
                 })}
               </div>
             )}
-          </div>
-
-          <div>
-            <label className="block text-xs text-gray-400 mb-1">Observações (opcional)</label>
-            <input
-              type="text"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Detalhes adicionais..."
-              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-            />
           </div>
 
           <button

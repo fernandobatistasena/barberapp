@@ -90,6 +90,15 @@ export function getDefaultExpenseCategories(): string[] {
   ];
 }
 
+export function getDefaultIncomeCategories(): string[] {
+  return [
+    'Venda de Produtos',
+    'Serviço Extra',
+    'Aporte / Depósito',
+    'Receita Diversa',
+  ];
+}
+
 export function getDefaultExpenses(todayStr: string): ExpenseItem[] {
   return [
     {
@@ -195,6 +204,7 @@ export function createDefaultState(): AppState {
     bankAccounts: getDefaultBankAccounts(),
     expenses: getDefaultExpenses(todayStr),
     expenseCategories: getDefaultExpenseCategories(),
+    incomeCategories: getDefaultIncomeCategories(),
     financialEntries: [],
   };
 }
@@ -222,6 +232,10 @@ export function loadAppState(): AppState {
           Array.isArray(parsed.expenseCategories) && parsed.expenseCategories.length > 0
             ? parsed.expenseCategories
             : defaults.expenseCategories,
+        incomeCategories:
+          Array.isArray(parsed.incomeCategories) && parsed.incomeCategories.length > 0
+            ? parsed.incomeCategories
+            : defaults.incomeCategories,
         financialEntries: Array.isArray(parsed.financialEntries)
           ? parsed.financialEntries
           : defaults.financialEntries,

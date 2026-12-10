@@ -5,6 +5,7 @@ import {
   AppointmentStatus,
   BankAccountItem,
   BarberItem,
+  CategoryKind,
   ClientItem,
   ExpenseItem,
   FinancialEntryItem,
@@ -690,59 +691,87 @@ export default function App() {
     }
   };
 
-  const handleAddExpenseCategory = (name: string): boolean => {
+  const handleAddCategory = (name: string, kind: CategoryKind): boolean => {
     const trimmed = name.trim();
     if (!trimmed) {
       showToast('Informe o nome da categoria.', 'error');
       return false;
     }
-    const exists = state.expenseCategories.some(
-      (c) => c.toLowerCase() === trimmed.toLowerCase()
-    );
+    const list = kind === 'Receita' ? state.incomeCategories : state.expenseCategories;
+    const exists = list.some((c) => c.toLowerCase() === trimmed.toLowerCase());
     if (exists) {
-      showToast('Essa categoria já está cadastrada.', 'error');
+      showToast(`Essa categoria de ${kind.toLowerCase()} já está cadastrada.`, 'error');
       return false;
     }
     updateState((prev) => ({
       ...prev,
-      expenseCategories: [...prev.expenseCategories, trimmed],
+      incomeCategories:
+        kind === 'Receita' ? [...prev.incomeCategories, trimmed] : prev.incomeCategories,
+      expenseCategories:
+        kind === 'Despesa' ? [...prev.expenseCategories, trimmed] : prev.expenseCategories,
     }));
-    showToast('Categoria incluída com sucesso!');
+    showToast(`Categoria de ${kind.toLowerCase()} incluída com sucesso!`);
     return true;
   };
 
-  const handleEditExpenseCategory = (oldName: string, newName: string): boolean => {
+  const handleEditCategory = (oldName: string, newName: string, kind: CategoryKind): boolean => {
     const trimmed = newName.trim();
     if (!trimmed) {
       showToast('Informe o nome da categoria.', 'error');
       return false;
     }
-    const duplicate = state.expenseCategories.some(
+    const list = kind === 'Receita' ? state.incomeCategories : state.expenseCategories;
+    const duplicate = list.some(
       (c) => c !== oldName && c.toLowerCase() === trimmed.toLowerCase()
     );
     if (duplicate) {
-      showToast('Já existe outra categoria com esse nome.', 'error');
+      showToast(`Já existe outra categoria de ${kind.toLowerCase()} com esse nome.`, 'error');
       return false;
     }
     updateState((prev) => ({
       ...prev,
-      expenseCategories: prev.expenseCategories.map((c) => (c === oldName ? trimmed : c)),
-      expenses: prev.expenses.map((e) =>
-        e.category === oldName ? { ...e, category: trimmed } : e
-      ),
+      incomeCategories:
+        kind === 'Receita'
+          ? prev.incomeCategories.map((c) => (c === oldName ? trimmed : c))
+          : prev.incomeCategories,
+      expenseCategories:
+        kind === 'Despesa'
+          ? prev.expenseCategories.map((c) => (c === oldName ? trimmed : c))
+          : prev.expenseCategories,
+      expenses:
+        kind === 'Despesa'
+          ? prev.expenses.map((e) => (e.category === oldName ? { ...e, category: trimmed } : e))
+          : prev.expenses,
+      financialEntries: prev.financialEntries.map((f) => {
+        const matchesKind =
+          (kind === 'Receita' && f.type === 'Entrada') ||
+          (kind === 'Despesa' && f.type === 'Saída');
+        return matchesKind && f.category === oldName ? { ...f, category: trimmed } : f;
+      }),
     }));
     showToast('Categoria alterada com sucesso!');
     return true;
   };
 
-  const handleDeleteExpenseCategory = (name: string) => {
-    if (state.expenseCategories.length <= 1) {
-      showToast('É necessário manter pelo menos uma categoria cadastrada.', 'error');
+  const handleDeleteCategory = (name: string, kind: CategoryKind) => {
+    const list = kind === 'Receita' ? state.incomeCategories : state.expenseCategories;
+    if (list.length <= 1) {
+      showToast(
+        `É necessário manter pelo menos uma categoria de ${kind.toLowerCase()} cadastrada.`,
+        'error'
+      );
       return;
     }
     updateState((prev) => ({
       ...prev,
-      expenseCategories: prev.expenseCategories.filter((c) => c !== name),
+      incomeCategories:
+        kind === 'Receita'
+          ? prev.incomeCategories.filter((c) => c !== name)
+          : prev.incomeCategories,
+      expenseCategories:
+        kind === 'Despesa'
+          ? prev.expenseCategories.filter((c) => c !== name)
+          : prev.expenseCategories,
     }));
     showToast('Categoria excluída.');
   };
@@ -784,9 +813,9 @@ export default function App() {
           onDeleteExpense={handleDeleteExpense}
           onSaveFinancialEntry={handleSaveFinancialEntry}
           onDeleteFinancialEntry={handleDeleteFinancialEntry}
-          onAddExpenseCategory={handleAddExpenseCategory}
-          onEditExpenseCategory={handleEditExpenseCategory}
-          onDeleteExpenseCategory={handleDeleteExpenseCategory}
+          onAddCategory={handleAddCategory}
+          onEditCategory={handleEditCategory}
+          onDeleteCategory={handleDeleteCategory}
           onSaveSettings={handleSaveSettings}
           onShowToast={showToast}
         />

@@ -117,6 +117,8 @@ export interface FinancialEntryItem {
   notes?: string;
 }
 
+export type CategoryKind = 'Receita' | 'Despesa';
+
 export interface AppState {
   settings: ShopSettings;
   services: ServiceItem[];
@@ -126,6 +128,7 @@ export interface AppState {
   bankAccounts: BankAccountItem[];
   expenses: ExpenseItem[];
   expenseCategories: string[];
+  incomeCategories: string[];
   financialEntries: FinancialEntryItem[];
 }
 

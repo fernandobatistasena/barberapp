@@ -6,6 +6,7 @@ import {
   AppointmentStatus,
   BankAccountItem,
   BarberItem,
+  CategoryKind,
   ClientItem,
   ExpenseItem,
   FinancialEntryItem,
@@ -66,9 +67,9 @@ interface AdminPanelProps {
   onDeleteExpense: (id: string) => void;
   onSaveFinancialEntry: (entry: FinancialEntryItem, isEdit: boolean) => void;
   onDeleteFinancialEntry: (id: string) => void;
-  onAddExpenseCategory: (name: string) => boolean;
-  onEditExpenseCategory: (oldName: string, newName: string) => boolean;
-  onDeleteExpenseCategory: (name: string) => void;
+  onAddCategory: (name: string, kind: CategoryKind) => boolean;
+  onEditCategory: (oldName: string, newName: string, kind: CategoryKind) => boolean;
+  onDeleteCategory: (name: string, kind: CategoryKind) => void;
   onSaveSettings: (settings: ShopSettings) => void;
   onShowToast: (msg: string, type?: 'success' | 'error') => void;
 }
@@ -116,9 +117,9 @@ export function AdminPanel({
   onDeleteExpense,
   onSaveFinancialEntry,
   onDeleteFinancialEntry,
-  onAddExpenseCategory,
-  onEditExpenseCategory,
-  onDeleteExpenseCategory,
+  onAddCategory,
+  onEditCategory,
+  onDeleteCategory,
   onSaveSettings,
   onShowToast,
 }: AdminPanelProps) {
@@ -165,8 +166,13 @@ export function AdminPanel({
   const [financialEntryModalOpen, setFinancialEntryModalOpen] = useState(false);
   const [editingFinancialEntry, setEditingFinancialEntry] = useState<FinancialEntryItem | null>(null);
   const [categoryModalOpen, setCategoryModalOpen] = useState(false);
-  const [editingCategory, setEditingCategory] = useState<string | null>(null);
+  const [editingCategory, setEditingCategory] = useState<{
+    name: string;
+    kind: CategoryKind;
+  } | null>(null);
   const [manageCategoriesModalOpen, setManageCategoriesModalOpen] = useState(false);
+  const [manageCategoriesDefaultKind, setManageCategoriesDefaultKind] =
+    useState<CategoryKind>('Despesa');
 
   // Settings form state
   const [settingsForm, setSettingsForm] = useState<ShopSettings>(() =>
@@ -1211,7 +1217,7 @@ export function AdminPanel({
                         : 'bg-[#13151A] text-gray-300 hover:text-white border border-white/10'
                     }`}
                   >
-                    <i className="fa-solid fa-receipt" /> Despesas / Contas a Pagar
+                    <i className="fa-solid fa-receipt" /> Contas a Pagar
                     {pendingExpenses.length > 0 && (
                       <span
                         className={`px-1.5 py-0.5 rounded-full text-[11px] font-bold ${
@@ -1270,7 +1276,7 @@ export function AdminPanel({
                     }}
                     className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <i className="fa-solid fa-plus" /> Nova Despesa / Conta a Pagar
+                    <i className="fa-solid fa-plus" /> Nova Conta a Pagar
                   </button>
                 )}
 
@@ -1633,7 +1639,7 @@ export function AdminPanel({
                     </div>
                     <div className="card-surface rounded-2xl p-4 flex items-center justify-between">
                       <div>
-                        <span className="text-xs text-gray-400">Total Despesas Pagas</span>
+                        <span className="text-xs text-gray-400">Total Contas Pagas</span>
                         <p className="text-xl font-bold text-emerald-400 mt-1">
                           {formatBRL(totalPaidExpenses)}
                         </p>
@@ -1642,7 +1648,7 @@ export function AdminPanel({
                     </div>
                   </div>
 
-                  {/* Filtros de Despesas */}
+                  {/* Filtros de Contas a Pagar */}
                   <div className="card-surface rounded-2xl p-4 flex flex-wrap items-center gap-3">
                     <div className="relative flex-1 min-w-[200px]">
                       <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs" />
@@ -1650,7 +1656,7 @@ export function AdminPanel({
                         type="text"
                         value={expenseSearch}
                         onChange={(e) => setExpenseSearch(e.target.value)}
-                        placeholder="Buscar despesa..."
+                        placeholder="Buscar conta a pagar..."
                         className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl pl-9 pr-3 py-2 text-xs sm:text-sm text-white"
                       />
                     </div>
@@ -1679,11 +1685,11 @@ export function AdminPanel({
                     </select>
                   </div>
 
-                  {/* Lista de Despesas */}
+                  {/* Lista de Contas a Pagar */}
                   <div className="space-y-3">
                     {filteredExpenses.length === 0 ? (
                       <div className="card-surface rounded-2xl p-8 text-center text-sm text-gray-400">
-                        Nenhuma despesa encontrada. Clique em &quot;Nova Despesa / Conta a Pagar&quot;
+                        Nenhuma conta a pagar encontrada. Clique em &quot;Nova Conta a Pagar&quot;
                         para registrar.
                       </div>
                     ) : (
@@ -1852,50 +1858,122 @@ export function AdminPanel({
                 </div>
               )}
 
-              {/* SUB-ABA 4: CATEGORIAS DE DESPESAS */}
+              {/* SUB-ABA 4: CATEGORIAS (RECEITA E DESPESA) */}
               {financeSubTab === 'categorias' && (
-                <div className="space-y-5 fade-in">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {state.expenseCategories.map((cat) => {
-                      const usageCount = state.expenses.filter((e) => e.category === cat).length;
-                      return (
-                        <div
-                          key={cat}
-                          className="card-surface rounded-2xl p-5 flex flex-col justify-between gap-4"
-                        >
-                          <div className="flex items-center gap-3.5">
-                            <div className="w-11 h-11 rounded-xl gold-gradient text-black flex items-center justify-center text-base shrink-0">
-                              <i className="fa-solid fa-tags" />
+                <div className="space-y-8 fade-in">
+                  {/* Categorias de Receita */}
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-bold text-white flex items-center gap-2">
+                        <i className="fa-solid fa-arrow-down text-emerald-400" /> Categorias de
+                        Receita
+                      </h3>
+                      <span className="text-xs text-gray-400">
+                        {state.incomeCategories.length} cadastrada(s)
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {state.incomeCategories.map((cat) => {
+                        const usageCount = state.financialEntries.filter(
+                          (f) => f.type === 'Entrada' && f.category === cat
+                        ).length;
+                        return (
+                          <div
+                            key={`rec_${cat}`}
+                            className="card-surface rounded-2xl p-5 flex flex-col justify-between gap-4"
+                          >
+                            <div className="flex items-center gap-3.5">
+                              <div className="w-11 h-11 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center justify-center text-base shrink-0">
+                                <i className="fa-solid fa-arrow-down" />
+                              </div>
+                              <div className="min-w-0">
+                                <h4 className="font-bold text-white truncate">{cat}</h4>
+                                <p className="text-xs text-gray-400">
+                                  Receita · {usageCount} lançamento(s)
+                                </p>
+                              </div>
                             </div>
-                            <div className="min-w-0">
-                              <h4 className="font-bold text-white truncate">{cat}</h4>
-                              <p className="text-xs text-gray-400">
-                                {usageCount} despesa(s) vinculada(s)
-                              </p>
+                            <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCategory({ name: cat, kind: 'Receita' });
+                                  setCategoryModalOpen(true);
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                              >
+                                <i className="fa-solid fa-pen mr-1" /> Alterar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteCategory(cat, 'Receita')}
+                                className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
+                              >
+                                <i className="fa-solid fa-trash mr-1" /> Excluir
+                              </button>
                             </div>
                           </div>
-                          <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingCategory(cat);
-                                setCategoryModalOpen(true);
-                              }}
-                              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
-                            >
-                              <i className="fa-solid fa-pen mr-1" /> Alterar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteExpenseCategory(cat)}
-                              className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
-                            >
-                              <i className="fa-solid fa-trash mr-1" /> Excluir
-                            </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Categorias de Despesa */}
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-bold text-white flex items-center gap-2">
+                        <i className="fa-solid fa-arrow-up text-red-400" /> Categorias de Despesa
+                      </h3>
+                      <span className="text-xs text-gray-400">
+                        {state.expenseCategories.length} cadastrada(s)
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {state.expenseCategories.map((cat) => {
+                        const usageCount =
+                          state.expenses.filter((e) => e.category === cat).length +
+                          state.financialEntries.filter(
+                            (f) => f.type === 'Saída' && f.category === cat
+                          ).length;
+                        return (
+                          <div
+                            key={`desp_${cat}`}
+                            className="card-surface rounded-2xl p-5 flex flex-col justify-between gap-4"
+                          >
+                            <div className="flex items-center gap-3.5">
+                              <div className="w-11 h-11 rounded-xl gold-gradient text-black flex items-center justify-center text-base shrink-0">
+                                <i className="fa-solid fa-tags" />
+                              </div>
+                              <div className="min-w-0">
+                                <h4 className="font-bold text-white truncate">{cat}</h4>
+                                <p className="text-xs text-gray-400">
+                                  Despesa · {usageCount} registro(s)
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCategory({ name: cat, kind: 'Despesa' });
+                                  setCategoryModalOpen(true);
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                              >
+                                <i className="fa-solid fa-pen mr-1" /> Alterar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteCategory(cat, 'Despesa')}
+                                className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
+                              >
+                                <i className="fa-solid fa-trash mr-1" /> Excluir
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}
@@ -2318,7 +2396,10 @@ export function AdminPanel({
         bankAccounts={state.bankAccounts}
         categories={state.expenseCategories}
         onClose={() => setExpenseModalOpen(false)}
-        onOpenCategoryManager={() => setManageCategoriesModalOpen(true)}
+        onOpenCategoryManager={() => {
+          setManageCategoriesDefaultKind('Despesa');
+          setManageCategoriesModalOpen(true);
+        }}
         onSave={(data) => {
           onSaveExpense(data);
           setExpenseModalOpen(false);
@@ -2329,18 +2410,20 @@ export function AdminPanel({
         isOpen={categoryModalOpen}
         editingCategory={editingCategory}
         onClose={() => setCategoryModalOpen(false)}
-        onSave={(newName, oldName) =>
-          oldName ? onEditExpenseCategory(oldName, newName) : onAddExpenseCategory(newName)
+        onSave={(newName, kind, oldName) =>
+          oldName ? onEditCategory(oldName, newName, kind) : onAddCategory(newName, kind)
         }
       />
 
       <ExpenseCategoriesManagerModal
         isOpen={manageCategoriesModalOpen}
-        categories={state.expenseCategories}
+        incomeCategories={state.incomeCategories}
+        expenseCategories={state.expenseCategories}
+        defaultKind={manageCategoriesDefaultKind}
         onClose={() => setManageCategoriesModalOpen(false)}
-        onAddCategory={onAddExpenseCategory}
-        onEditCategory={onEditExpenseCategory}
-        onDeleteCategory={onDeleteExpenseCategory}
+        onAddCategory={onAddCategory}
+        onEditCategory={onEditCategory}
+        onDeleteCategory={onDeleteCategory}
       />
 
       <PayExpenseModal
@@ -2358,8 +2441,13 @@ export function AdminPanel({
         isOpen={financialEntryModalOpen}
         editingEntry={editingFinancialEntry}
         bankAccounts={state.bankAccounts}
+        incomeCategories={state.incomeCategories}
         expenseCategories={state.expenseCategories}
         onClose={() => setFinancialEntryModalOpen(false)}
+        onOpenCategoryManager={(kind) => {
+          setManageCategoriesDefaultKind(kind);
+          setManageCategoriesModalOpen(true);
+        }}
         onSave={(entry, isEdit) => {
           onSaveFinancialEntry(entry, isEdit);
           setFinancialEntryModalOpen(false);

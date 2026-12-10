@@ -8,6 +8,7 @@ import {
   BarberItem,
   ClientItem,
   ExpenseItem,
+  FinancialEntryItem,
   PaymentMethod,
   ServiceItem,
   ShopSettings,
@@ -22,6 +23,7 @@ import {
   ExpenseCategoriesManagerModal,
   ExpenseCategoryModal,
   ExpenseModal,
+  FinancialEntryModal,
   NewBookingModal,
   PayExpenseModal,
   ServiceModal,
@@ -37,6 +39,7 @@ interface AdminPanelProps {
     payment: PaymentMethod,
     bankAccountId: string
   ) => void;
+  onRevertAppointment: (appointmentId: string) => void;
   onAddManualBooking: (data: {
     clientName: string;
     clientPhone: string;
@@ -61,6 +64,8 @@ interface AdminPanelProps {
   }) => void;
   onPayExpense: (expenseId: string, bankAccountId: string, paidDate: string) => void;
   onDeleteExpense: (id: string) => void;
+  onSaveFinancialEntry: (entry: FinancialEntryItem, isEdit: boolean) => void;
+  onDeleteFinancialEntry: (id: string) => void;
   onAddExpenseCategory: (name: string) => boolean;
   onEditExpenseCategory: (oldName: string, newName: string) => boolean;
   onDeleteExpenseCategory: (name: string) => void;
@@ -88,7 +93,7 @@ const NAV_ITEMS: { id: AdminTab; icon: string; label: string }[] = [
   { id: 'configuracoes', icon: 'fa-gear', label: 'Configurações' },
 ];
 
-type FinanceSubTab = 'resumo' | 'despesas' | 'contas' | 'categorias';
+type FinanceSubTab = 'resumo' | 'lancamentos' | 'despesas' | 'contas' | 'categorias';
 
 export function AdminPanel({
   state,
@@ -96,6 +101,7 @@ export function AdminPanel({
   onLogout,
   onUpdateApptStatus,
   onCompleteAppointment,
+  onRevertAppointment,
   onAddManualBooking,
   onSaveService,
   onDeleteService,
@@ -108,6 +114,8 @@ export function AdminPanel({
   onSaveExpense,
   onPayExpense,
   onDeleteExpense,
+  onSaveFinancialEntry,
+  onDeleteFinancialEntry,
   onAddExpenseCategory,
   onEditExpenseCategory,
   onDeleteExpenseCategory,
@@ -131,6 +139,11 @@ export function AdminPanel({
   const [expenseCategoryFilter, setExpenseCategoryFilter] = useState('all');
   const [expenseSearch, setExpenseSearch] = useState('');
 
+  // Financial entries filters
+  const [entryTypeFilter, setEntryTypeFilter] = useState<'all' | 'Entrada' | 'Saída'>('all');
+  const [entryAccountFilter, setEntryAccountFilter] = useState('all');
+  const [entrySearch, setEntrySearch] = useState('');
+
   // Modals state
   const [showNewBookingModal, setShowNewBookingModal] = useState(false);
   const [completingAppointment, setCompletingAppointment] = useState<AppointmentItem | null>(null);
@@ -147,6 +160,8 @@ export function AdminPanel({
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<ExpenseItem | null>(null);
   const [payingExpense, setPayingExpense] = useState<ExpenseItem | null>(null);
+  const [financialEntryModalOpen, setFinancialEntryModalOpen] = useState(false);
+  const [editingFinancialEntry, setEditingFinancialEntry] = useState<FinancialEntryItem | null>(null);
   const [categoryModalOpen, setCategoryModalOpen] = useState(false);
   const [editingCategory, setEditingCategory] = useState<string | null>(null);
   const [manageCategoriesModalOpen, setManageCategoriesModalOpen] = useState(false);
@@ -193,7 +208,13 @@ export function AdminPanel({
 
   // Finance calculations
   const completedAppts = state.appointments.filter((a) => a.status === 'Concluído');
-  const totalRevenue = completedAppts.reduce((s, a) => s + Number(a.price), 0);
+  const apptsRevenue = completedAppts.reduce((s, a) => s + Number(a.price), 0);
+  const manualIncomeEntries = state.financialEntries.filter((f) => f.type === 'Entrada');
+  const manualOutflowEntries = state.financialEntries.filter((f) => f.type === 'Saída');
+  const totalManualIncome = manualIncomeEntries.reduce((s, f) => s + Number(f.amount), 0);
+  const totalManualOutflows = manualOutflowEntries.reduce((s, f) => s + Number(f.amount), 0);
+  const totalRevenue = apptsRevenue + totalManualIncome;
+
   const barberBreakdown = state.barbers.map((b) => {
     const bAppts = completedAppts.filter((a) => a.barberId === b.id);
     const bRev = bAppts.reduce((s, a) => s + Number(a.price), 0);
@@ -205,18 +226,147 @@ export function AdminPanel({
   const pendingExpenses = state.expenses.filter((e) => e.status === 'Pendente');
   const paidExpenses = state.expenses.filter((e) => e.status === 'Pago');
   const totalPendingExpenses = pendingExpenses.reduce((s, e) => s + Number(e.amount), 0);
-  const totalPaidExpenses = paidExpenses.reduce((s, e) => s + Number(e.amount), 0);
+  const totalPaidExpenses =
+    paidExpenses.reduce((s, e) => s + Number(e.amount), 0) + totalManualOutflows;
   const overdueExpensesCount = pendingExpenses.filter((e) => e.dueDate < todayStr).length;
   const totalBankBalance = state.bankAccounts.reduce((s, b) => s + Number(b.balance), 0);
   const netProfit = totalRevenue - totalCommission - totalPaidExpenses;
 
-  // Payment breakdown across completed appointments
+  // Payment breakdown across completed appointments + manual income
   const paymentTotals = completedAppts.reduce<Record<string, number>>((acc, a) => {
     const key =
       a.payment === 'Pix' ? 'PIX' : a.payment === 'Cartão' ? 'Cartão Débito' : a.payment || 'PIX';
     acc[key] = (acc[key] || 0) + Number(a.price);
     return acc;
   }, {});
+  manualIncomeEntries.forEach((f) => {
+    const key =
+      f.payment === 'Pix' ? 'PIX' : f.payment === 'Cartão' ? 'Cartão Débito' : f.payment || 'PIX';
+    paymentTotals[key] = (paymentTotals[key] || 0) + Number(f.amount);
+  });
+
+  // Unified financial ledger (Lançamentos realizados)
+  const accountNameById = state.bankAccounts.reduce<Record<string, string>>((acc, b) => {
+    acc[b.id] = b.name;
+    return acc;
+  }, {});
+
+  type LedgerItem =
+    | {
+        uid: string;
+        kind: 'manual';
+        type: 'Entrada' | 'Saída';
+        date: string;
+        description: string;
+        category: string;
+        payment: string;
+        bankAccountId: string;
+        bankAccountName: string;
+        amount: number;
+        notes?: string;
+        sourceEntry: FinancialEntryItem;
+      }
+    | {
+        uid: string;
+        kind: 'expense';
+        type: 'Saída';
+        date: string;
+        description: string;
+        category: string;
+        payment: string;
+        bankAccountId: string;
+        bankAccountName: string;
+        amount: number;
+        notes?: string;
+        sourceExpense: ExpenseItem;
+      }
+    | {
+        uid: string;
+        kind: 'appointment';
+        type: 'Entrada';
+        date: string;
+        description: string;
+        category: string;
+        payment: string;
+        bankAccountId: string;
+        bankAccountName: string;
+        amount: number;
+        notes?: string;
+        sourceAppt: AppointmentItem;
+      };
+
+  const allLedgerItems: LedgerItem[] = [
+    ...state.financialEntries.map((f) => ({
+      uid: `manual_${f.id}`,
+      kind: 'manual' as const,
+      type: f.type,
+      date: f.date,
+      description: f.description,
+      category: f.category,
+      payment: f.payment,
+      bankAccountId: f.bankAccountId,
+      bankAccountName: accountNameById[f.bankAccountId] || f.bankAccountName || 'Conta removida',
+      amount: Number(f.amount),
+      notes: f.notes,
+      sourceEntry: f,
+    })),
+    ...paidExpenses.map((e) => ({
+      uid: `expense_${e.id}`,
+      kind: 'expense' as const,
+      type: 'Saída' as const,
+      date: e.paidDate || e.dueDate,
+      description: e.description,
+      category: e.category,
+      payment: 'Conta Paga',
+      bankAccountId: e.bankAccountId || '',
+      bankAccountName:
+        (e.bankAccountId ? accountNameById[e.bankAccountId] : '') ||
+        e.bankAccountName ||
+        'Conta não informada',
+      amount: Number(e.amount),
+      notes: e.notes,
+      sourceExpense: e,
+    })),
+    ...completedAppts.map((a) => ({
+      uid: `appt_${a.id}`,
+      kind: 'appointment' as const,
+      type: 'Entrada' as const,
+      date: a.date,
+      description: `${a.serviceName} (${a.clientName})`,
+      category: `Atendimento · ${a.barberName}`,
+      payment: a.payment === 'Pix' ? 'PIX' : a.payment === 'Cartão' ? 'Cartão Débito' : a.payment,
+      bankAccountId: a.bankAccountId || '',
+      bankAccountName:
+        (a.bankAccountId ? accountNameById[a.bankAccountId] : '') ||
+        a.bankAccountName ||
+        'Conta não informada',
+      amount: Number(a.price),
+      sourceAppt: a,
+    })),
+  ].sort((a, b) => b.date.localeCompare(a.date));
+
+  const entryQ = entrySearch.toLowerCase();
+  const filteredLedger = allLedgerItems.filter((item) => {
+    if (entryTypeFilter !== 'all' && item.type !== entryTypeFilter) return false;
+    if (entryAccountFilter !== 'all' && item.bankAccountId !== entryAccountFilter) return false;
+    if (
+      entryQ &&
+      !item.description.toLowerCase().includes(entryQ) &&
+      !item.category.toLowerCase().includes(entryQ) &&
+      !item.bankAccountName.toLowerCase().includes(entryQ)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const ledgerInflows = filteredLedger
+    .filter((i) => i.type === 'Entrada')
+    .reduce((s, i) => s + i.amount, 0);
+  const ledgerOutflows = filteredLedger
+    .filter((i) => i.type === 'Saída')
+    .reduce((s, i) => s + i.amount, 0);
+  const ledgerNet = ledgerInflows - ledgerOutflows;
 
   // Filtered expenses
   const expQ = expenseSearch.toLowerCase();
@@ -297,6 +447,16 @@ export function AdminPanel({
               </button>
             </>
           )}
+          {a.status === 'Concluído' && (
+            <button
+              type="button"
+              onClick={() => onRevertAppointment(a.id)}
+              title="Estornar lançamento e reabrir atendimento"
+              className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-400 hover:text-black text-xs font-semibold transition cursor-pointer"
+            >
+              <i className="fa-solid fa-rotate-left" /> Estornar
+            </button>
+          )}
           {cleanPhone && (
             <a
               href={`https://wa.me/55${cleanPhone}`}
@@ -368,6 +528,7 @@ export function AdminPanel({
   const goToCreateBankAccount = () => {
     setCompletingAppointment(null);
     setPayingExpense(null);
+    setFinancialEntryModalOpen(false);
     setActiveTab('financeiro');
     setFinanceSubTab('contas');
     setEditingBankAccount(null);
@@ -907,16 +1068,19 @@ export function AdminPanel({
                     {formatBRL(totalRevenue)}
                   </p>
                   <p className="text-xs text-gray-400 mt-1">
-                    {completedAppts.length} atendimento(s) finalizado(s)
+                    {completedAppts.length} atendimento(s)
+                    {manualIncomeEntries.length > 0
+                      ? ` · ${manualIncomeEntries.length} lançamento(s)`
+                      : ''}
                   </p>
                 </div>
 
                 <div className="card-surface rounded-2xl p-5">
                   <div className="flex items-center justify-between text-xs uppercase text-gray-400 font-semibold">
-                    <span>Despesas Pagas</span>
+                    <span>Despesas &amp; Saídas</span>
                     <i className="fa-solid fa-file-invoice-dollar text-red-400" />
                   </div>
-                  <p className="text-2xl sm:text-3xl font-bold text-red-400 mt-2">
+                  <p className="text-2xl sm:text-3xl font-bold text-red-400 mt-2 tabular-nums">
                     {formatBRL(totalPaidExpenses)}
                   </p>
                   <p className="text-xs text-amber-400 mt-1">
@@ -929,11 +1093,11 @@ export function AdminPanel({
                     <span>Comissões da Equipe</span>
                     <i className="fa-solid fa-percent text-amber-400" />
                   </div>
-                  <p id="fin-total-commission" className="text-2xl sm:text-3xl font-bold text-amber-400 mt-2">
+                  <p id="fin-total-commission" className="text-2xl sm:text-3xl font-bold text-amber-400 mt-2 tabular-nums">
                     {formatBRL(totalCommission)}
                   </p>
                   <p className="text-xs text-gray-400 mt-1">
-                    Lucro líquido: <strong className="text-white">{formatBRL(netProfit)}</strong>
+                    Lucro líquido: <strong className="text-white tabular-nums">{formatBRL(netProfit)}</strong>
                   </p>
                 </div>
 
@@ -942,7 +1106,7 @@ export function AdminPanel({
                     <span>Saldo Total em Contas</span>
                     <i className="fa-solid fa-building-columns text-sky-400" />
                   </div>
-                  <p id="fin-net-profit" className="text-2xl sm:text-3xl font-bold text-white mt-2">
+                  <p id="fin-net-profit" className="text-2xl sm:text-3xl font-bold text-white mt-2 tabular-nums">
                     {formatBRL(totalBankBalance)}
                   </p>
                   <p className="text-xs text-gray-400 mt-1">
@@ -957,7 +1121,7 @@ export function AdminPanel({
                   <button
                     type="button"
                     onClick={() => setFinanceSubTab('resumo')}
-                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-2 ${
+                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 ${
                       financeSubTab === 'resumo'
                         ? 'gold-gradient text-black'
                         : 'bg-[#13151A] text-gray-300 hover:text-white border border-white/10'
@@ -967,8 +1131,19 @@ export function AdminPanel({
                   </button>
                   <button
                     type="button"
+                    onClick={() => setFinanceSubTab('lancamentos')}
+                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 ${
+                      financeSubTab === 'lancamentos'
+                        ? 'gold-gradient text-black'
+                        : 'bg-[#13151A] text-gray-300 hover:text-white border border-white/10'
+                    }`}
+                  >
+                    <i className="fa-solid fa-money-bill-transfer" /> Lançamentos
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setFinanceSubTab('despesas')}
-                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-2 ${
+                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 ${
                       financeSubTab === 'despesas'
                         ? 'gold-gradient text-black'
                         : 'bg-[#13151A] text-gray-300 hover:text-white border border-white/10'
@@ -990,7 +1165,7 @@ export function AdminPanel({
                   <button
                     type="button"
                     onClick={() => setFinanceSubTab('contas')}
-                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-2 ${
+                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 ${
                       financeSubTab === 'contas'
                         ? 'gold-gradient text-black'
                         : 'bg-[#13151A] text-gray-300 hover:text-white border border-white/10'
@@ -1001,7 +1176,7 @@ export function AdminPanel({
                   <button
                     type="button"
                     onClick={() => setFinanceSubTab('categorias')}
-                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-2 ${
+                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 ${
                       financeSubTab === 'categorias'
                         ? 'gold-gradient text-black'
                         : 'bg-[#13151A] text-gray-300 hover:text-white border border-white/10'
@@ -1011,6 +1186,19 @@ export function AdminPanel({
                   </button>
                 </div>
 
+                {(financeSubTab === 'resumo' || financeSubTab === 'lancamentos') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingFinancialEntry(null);
+                      setFinancialEntryModalOpen(true);
+                    }}
+                    className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <i className="fa-solid fa-plus" /> Novo Lançamento
+                  </button>
+                )}
+
                 {financeSubTab === 'despesas' && (
                   <button
                     type="button"
@@ -1018,7 +1206,7 @@ export function AdminPanel({
                       setEditingExpense(null);
                       setExpenseModalOpen(true);
                     }}
-                    className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer"
+                    className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <i className="fa-solid fa-plus" /> Nova Despesa / Conta a Pagar
                   </button>
@@ -1031,7 +1219,7 @@ export function AdminPanel({
                       setEditingBankAccount(null);
                       setBankAccountModalOpen(true);
                     }}
-                    className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer"
+                    className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <i className="fa-solid fa-plus" /> Nova Conta Bancária
                   </button>
@@ -1044,7 +1232,7 @@ export function AdminPanel({
                       setEditingCategory(null);
                       setCategoryModalOpen(true);
                     }}
-                    className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer"
+                    className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <i className="fa-solid fa-plus" /> Nova Categoria
                   </button>
@@ -1137,7 +1325,7 @@ export function AdminPanel({
                                 {item.barber.commission}%)
                               </p>
                             </div>
-                            <span className="font-bold text-amber-400 text-sm">
+                            <span className="font-bold text-amber-400 text-sm tabular-nums">
                               {formatBRL(item.comm)}
                             </span>
                           </div>
@@ -1146,6 +1334,214 @@ export function AdminPanel({
                         <p className="text-xs text-gray-400">Nenhum dado disponível.</p>
                       )}
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {/* SUB-ABA: LANÇAMENTOS & EXTRATO */}
+              {financeSubTab === 'lancamentos' && (
+                <div className="space-y-5 fade-in">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="card-surface rounded-2xl p-4 flex items-center justify-between">
+                      <div>
+                        <span className="text-xs text-gray-400">Entradas no Extrato</span>
+                        <p className="text-xl font-bold text-emerald-400 mt-1 tabular-nums">
+                          {formatBRL(ledgerInflows)}
+                        </p>
+                      </div>
+                      <i className="fa-solid fa-arrow-down text-emerald-400 text-xl" />
+                    </div>
+                    <div className="card-surface rounded-2xl p-4 flex items-center justify-between">
+                      <div>
+                        <span className="text-xs text-gray-400">Saídas no Extrato</span>
+                        <p className="text-xl font-bold text-red-400 mt-1 tabular-nums">
+                          {formatBRL(ledgerOutflows)}
+                        </p>
+                      </div>
+                      <i className="fa-solid fa-arrow-up text-red-400 text-xl" />
+                    </div>
+                    <div className="card-surface rounded-2xl p-4 flex items-center justify-between">
+                      <div>
+                        <span className="text-xs text-gray-400">Resultado do Filtro</span>
+                        <p
+                          className={`text-xl font-bold mt-1 tabular-nums ${
+                            ledgerNet >= 0 ? 'text-white' : 'text-red-400'
+                          }`}
+                        >
+                          {formatBRL(ledgerNet)}
+                        </p>
+                      </div>
+                      <i className="fa-solid fa-scale-balanced text-amber-400 text-xl" />
+                    </div>
+                  </div>
+
+                  {/* Filtros */}
+                  <div className="card-surface rounded-2xl p-4 flex flex-wrap items-center gap-3">
+                    <div className="relative flex-1 min-w-[200px]">
+                      <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs" />
+                      <input
+                        type="text"
+                        value={entrySearch}
+                        onChange={(e) => setEntrySearch(e.target.value)}
+                        placeholder="Buscar lançamento por descrição, categoria ou conta..."
+                        className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl pl-9 pr-3 py-2 text-xs sm:text-sm text-white"
+                      />
+                    </div>
+                    <select
+                      value={entryTypeFilter}
+                      onChange={(e) =>
+                        setEntryTypeFilter(e.target.value as 'all' | 'Entrada' | 'Saída')
+                      }
+                      className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
+                    >
+                      <option value="all">Entradas e Saídas</option>
+                      <option value="Entrada">Somente Entradas</option>
+                      <option value="Saída">Somente Saídas</option>
+                    </select>
+                    <select
+                      value={entryAccountFilter}
+                      onChange={(e) => setEntryAccountFilter(e.target.value)}
+                      className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
+                    >
+                      <option value="all">Todas as Contas</option>
+                      {state.bankAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Lista de Lançamentos */}
+                  <div className="space-y-3">
+                    {filteredLedger.length === 0 ? (
+                      <div className="card-surface rounded-2xl p-8 text-center space-y-3">
+                        <p className="text-sm text-gray-400">
+                          Nenhum lançamento financeiro encontrado. Registre entradas, saídas,
+                          despesas pagas ou finalize um atendimento para acompanhar a movimentação
+                          das contas.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingFinancialEntry(null);
+                            setFinancialEntryModalOpen(true);
+                          }}
+                          className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs cursor-pointer"
+                        >
+                          <i className="fa-solid fa-plus mr-1.5" /> Registrar Primeiro Lançamento
+                        </button>
+                      </div>
+                    ) : (
+                      filteredLedger.map((item) => {
+                        const isEntrada = item.type === 'Entrada';
+                        return (
+                          <div
+                            key={item.uid}
+                            className="p-4 rounded-xl bg-[#13151A] border border-white/10 flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div
+                                className={`w-10 h-10 rounded-xl flex items-center justify-center text-sm shrink-0 ${
+                                  isEntrada
+                                    ? 'bg-emerald-500/15 text-emerald-400'
+                                    : 'bg-red-500/15 text-red-400'
+                                }`}
+                              >
+                                <i
+                                  className={`fa-solid ${
+                                    isEntrada ? 'fa-arrow-down' : 'fa-arrow-up'
+                                  }`}
+                                />
+                              </div>
+                              <div className="min-w-0 space-y-0.5">
+                                <h4 className="font-bold text-white text-sm truncate">
+                                  {item.description}
+                                </h4>
+                                <p className="text-xs text-gray-400 flex flex-wrap items-center gap-x-1.5">
+                                  <span>{item.date.split('-').reverse().join('/')}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{item.category}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{item.payment}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <strong className="text-gray-200">{item.bankAccountName}</strong>
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2.5 ml-auto">
+                              <span
+                                className={`font-bold text-base tabular-nums mr-1 ${
+                                  isEntrada ? 'text-emerald-400' : 'text-red-400'
+                                }`}
+                              >
+                                {isEntrada ? '+' : '-'} {formatBRL(item.amount)}
+                              </span>
+
+                              {item.kind === 'manual' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingFinancialEntry(item.sourceEntry);
+                                      setFinancialEntryModalOpen(true);
+                                    }}
+                                    title="Editar lançamento"
+                                    className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                                  >
+                                    <i className="fa-solid fa-pen" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteFinancialEntry(item.sourceEntry.id)}
+                                    title="Excluir lançamento e estornar saldo"
+                                    className="px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
+                                  >
+                                    <i className="fa-solid fa-trash" />
+                                  </button>
+                                </>
+                              )}
+
+                              {item.kind === 'expense' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingExpense(item.sourceExpense);
+                                      setExpenseModalOpen(true);
+                                    }}
+                                    title="Editar despesa"
+                                    className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                                  >
+                                    <i className="fa-solid fa-pen" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteExpense(item.sourceExpense.id)}
+                                    title="Excluir despesa e estornar saldo"
+                                    className="px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
+                                  >
+                                    <i className="fa-solid fa-trash" />
+                                  </button>
+                                </>
+                              )}
+
+                              {item.kind === 'appointment' && (
+                                <button
+                                  type="button"
+                                  onClick={() => onRevertAppointment(item.sourceAppt.id)}
+                                  title="Estornar pagamento e reabrir atendimento"
+                                  className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-400 hover:text-black text-xs font-semibold transition cursor-pointer"
+                                >
+                                  <i className="fa-solid fa-rotate-left mr-1" /> Estornar
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
               )}
@@ -1892,6 +2288,19 @@ export function AdminPanel({
         onConfirm={(expenseId, bankAccountId, paidDate) => {
           onPayExpense(expenseId, bankAccountId, paidDate);
           setPayingExpense(null);
+        }}
+        onGoToCreateAccount={goToCreateBankAccount}
+      />
+
+      <FinancialEntryModal
+        isOpen={financialEntryModalOpen}
+        editingEntry={editingFinancialEntry}
+        bankAccounts={state.bankAccounts}
+        expenseCategories={state.expenseCategories}
+        onClose={() => setFinancialEntryModalOpen(false)}
+        onSave={(entry, isEdit) => {
+          onSaveFinancialEntry(entry, isEdit);
+          setFinancialEntryModalOpen(false);
         }}
         onGoToCreateAccount={goToCreateBankAccount}
       />

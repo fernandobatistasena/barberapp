@@ -7,6 +7,8 @@ import {
   ClientItem,
   ExpenseCategory,
   ExpenseItem,
+  FinancialEntryItem,
+  FinancialEntryType,
   PaymentMethod,
   ServiceItem,
 } from '../types/barber';
@@ -561,6 +563,7 @@ export function ExpenseModal({
   const [notes, setNotes] = useState('');
   const [markAsPaidNow, setMarkAsPaidNow] = useState(false);
   const [bankAccountId, setBankAccountId] = useState('');
+  const [paidDate, setPaidDate] = useState(getTodayStr());
 
   useEffect(() => {
     if (isOpen) {
@@ -571,7 +574,8 @@ export function ExpenseModal({
       setInstallments('1');
       setNotes(editingExpense?.notes || '');
       setMarkAsPaidNow(false);
-      setBankAccountId(bankAccounts[0]?.id || '');
+      setBankAccountId(editingExpense?.bankAccountId || bankAccounts[0]?.id || '');
+      setPaidDate(editingExpense?.paidDate || getTodayStr());
     }
   }, [isOpen, editingExpense, bankAccounts, defaultCategory]);
 
@@ -599,6 +603,7 @@ export function ExpenseModal({
     const chosenAcc = bankAccounts.find((b) => b.id === bankAccountId);
 
     if (editingExpense) {
+      const isEditingPaid = editingExpense.status === 'Pago';
       const updatedExpense: ExpenseItem = {
         ...editingExpense,
         description: description.trim(),
@@ -606,6 +611,13 @@ export function ExpenseModal({
         amount: numericAmount,
         dueDate,
         notes: notes.trim(),
+        paidDate: isEditingPaid ? paidDate : editingExpense.paidDate,
+        bankAccountId: isEditingPaid
+          ? chosenAcc?.id || editingExpense.bankAccountId
+          : editingExpense.bankAccountId,
+        bankAccountName: isEditingPaid
+          ? chosenAcc?.name || editingExpense.bankAccountName
+          : editingExpense.bankAccountName,
       };
       onSave({
         expenses: [updatedExpense],
@@ -784,6 +796,52 @@ export function ExpenseModal({
             />
           </div>
 
+          {editingExpense && editingExpense.status === 'Pago' && bankAccounts.length > 0 && (
+            <div className="bg-[#0B0C0E] border border-white/10 rounded-xl p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-emerald-400">
+                  Despesa Paga (ajuste automático de saldo)
+                </span>
+              </div>
+              <div>
+                <label className="block text-[11px] text-gray-400 mb-1">Data do Pagamento</label>
+                <input
+                  type="date"
+                  value={paidDate}
+                  onChange={(e) => setPaidDate(e.target.value)}
+                  className="w-full bg-[#13151A] border border-white/15 rounded-lg px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-gray-400 mb-1.5">
+                  Conta onde foi debitada
+                </label>
+                <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                  {bankAccounts.map((acc) => {
+                    const selected = bankAccountId === acc.id;
+                    return (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        onClick={() => setBankAccountId(acc.id)}
+                        className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
+                          selected
+                            ? 'bg-amber-500/20 border-amber-500 text-white'
+                            : 'bg-[#13151A] border-white/15 text-gray-300 hover:border-white/30'
+                        }`}
+                      >
+                        <span className="font-semibold text-xs truncate">{acc.name}</span>
+                        <span className="text-[11px] text-gray-400 shrink-0 tabular-nums">
+                          {formatBRL(acc.balance)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
           {!editingExpense && bankAccounts.length > 0 && (
             <div className="bg-[#0B0C0E] border border-white/10 rounded-xl p-3 space-y-2.5">
               <label className="flex items-center gap-2 text-xs font-semibold text-gray-200 cursor-pointer">
@@ -815,7 +873,7 @@ export function ExpenseModal({
                           }`}
                         >
                           <span className="font-semibold text-xs truncate">{acc.name}</span>
-                          <span className="text-[11px] text-gray-400 shrink-0">
+                          <span className="text-[11px] text-gray-400 shrink-0 tabular-nums">
                             {formatBRL(acc.balance)}
                           </span>
                         </button>
@@ -1650,4 +1708,340 @@ export function ExpenseCategoriesManagerModal({
     </div>
   );
 }
+
+/* ========================================================================= */
+/* 12. MODAL LANÇAMENTO FINANCEIRO (ENTRADA / SAÍDA MANUAL)                */
+/* ========================================================================= */
+const INCOME_CATEGORIES = [
+  'Venda de Produtos',
+  'Serviço Extra',
+  'Aporte / Depósito',
+  'Receita Diversa',
+];
+
+interface FinancialEntryModalProps {
+  isOpen: boolean;
+  editingEntry: FinancialEntryItem | null;
+  bankAccounts: BankAccountItem[];
+  expenseCategories: string[];
+  onClose: () => void;
+  onSave: (entry: FinancialEntryItem, isEdit: boolean) => void;
+  onGoToCreateAccount: () => void;
+}
+
+export function FinancialEntryModal({
+  isOpen,
+  editingEntry,
+  bankAccounts,
+  expenseCategories,
+  onClose,
+  onSave,
+  onGoToCreateAccount,
+}: FinancialEntryModalProps) {
+  const [type, setType] = useState<FinancialEntryType>('Entrada');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState('');
+  const [amount, setAmount] = useState('');
+  const [date, setDate] = useState(getTodayStr());
+  const [payment, setPayment] = useState<PaymentMethod>('PIX');
+  const [bankAccountId, setBankAccountId] = useState('');
+  const [notes, setNotes] = useState('');
+
+  useEffect(() => {
+    if (isOpen) {
+      const nextType: FinancialEntryType = editingEntry ? editingEntry.type : 'Entrada';
+      setType(nextType);
+      setDescription(editingEntry ? editingEntry.description : '');
+      setCategory(
+        editingEntry
+          ? editingEntry.category
+          : nextType === 'Entrada'
+            ? INCOME_CATEGORIES[0]
+            : expenseCategories[0] || 'Outros'
+      );
+      setAmount(editingEntry ? String(editingEntry.amount) : '');
+      setDate(editingEntry ? editingEntry.date : getTodayStr());
+      setPayment(editingEntry ? editingEntry.payment : 'PIX');
+      setBankAccountId(editingEntry ? editingEntry.bankAccountId : bankAccounts[0]?.id || '');
+      setNotes(editingEntry?.notes || '');
+    }
+  }, [isOpen, editingEntry, bankAccounts, expenseCategories]);
+
+  if (!isOpen) return null;
+
+  const categoryOptions =
+    type === 'Entrada'
+      ? Array.from(
+          new Set([
+            ...INCOME_CATEGORIES,
+            ...(editingEntry && editingEntry.type === 'Entrada' ? [editingEntry.category] : []),
+          ])
+        )
+      : Array.from(
+          new Set([
+            ...expenseCategories,
+            ...(editingEntry && editingEntry.type === 'Saída' ? [editingEntry.category] : []),
+          ])
+        );
+
+  const handleChangeType = (nextType: FinancialEntryType) => {
+    setType(nextType);
+    if (nextType === 'Entrada') {
+      if (!INCOME_CATEGORIES.includes(category)) {
+        setCategory(INCOME_CATEGORIES[0]);
+      }
+    } else if (!expenseCategories.includes(category)) {
+      setCategory(expenseCategories[0] || 'Outros');
+    }
+  };
+
+  const handleSelectPayment = (method: PaymentMethod) => {
+    setPayment(method);
+    const cashAcc = bankAccounts.find((b) => b.type === 'Dinheiro / Caixa');
+    const digitalAcc = bankAccounts.find((b) => b.type !== 'Dinheiro / Caixa');
+    if (method === 'Dinheiro' && cashAcc) {
+      setBankAccountId(cashAcc.id);
+    } else if (method !== 'Dinheiro' && digitalAcc) {
+      setBankAccountId(digitalAcc.id);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const chosenAcc = bankAccounts.find((b) => b.id === bankAccountId);
+    if (!chosenAcc) return;
+
+    const entry: FinancialEntryItem = {
+      id: editingEntry ? editingEntry.id : 'fe' + Date.now(),
+      type,
+      description: description.trim(),
+      category: category || categoryOptions[0] || 'Outros',
+      amount: parseFloat(amount) || 0,
+      date,
+      payment,
+      bankAccountId: chosenAcc.id,
+      bankAccountName: chosenAcc.name,
+      notes: notes.trim(),
+    };
+    onSave(entry, Boolean(editingEntry));
+  };
+
+  return (
+    <div
+      id="modal-financial-entry"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4 border border-amber-500/30 max-h-[92vh] overflow-y-auto fade-in">
+        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl gold-gradient text-black flex items-center justify-center font-bold">
+              <i className="fa-solid fa-money-bill-transfer" />
+            </div>
+            <div>
+              <h3 className="font-bold text-white">
+                {editingEntry ? 'Editar Lançamento' : 'Novo Lançamento Financeiro'}
+              </h3>
+              <p className="text-xs text-gray-400">O saldo da conta é atualizado automaticamente</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <i className="fa-solid fa-xmark" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3.5">
+          {/* Tipo: Entrada ou Saída */}
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#0B0C0E] border border-white/10">
+            <button
+              type="button"
+              onClick={() => handleChangeType('Entrada')}
+              className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                type === 'Entrada'
+                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <i className="fa-solid fa-arrow-down" /> Entrada (Receita)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleChangeType('Saída')}
+              className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                type === 'Saída'
+                  ? 'bg-red-500/20 text-red-400 border border-red-500/40'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <i className="fa-solid fa-arrow-up" /> Saída (Despesa)
+            </button>
+          </div>
+
+          <div>
+            <label className="block text-xs text-gray-400 mb-1">Descrição *</label>
+            <input
+              type="text"
+              required
+              autoFocus
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder={
+                type === 'Entrada'
+                  ? 'Ex: Venda de Pomada, Aporte de Caixa...'
+                  : 'Ex: Compra de Café, Sangria de Caixa...'
+              }
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">Valor (R$) *</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                required
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="0,00"
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">Data *</label>
+              <input
+                type="date"
+                required
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs text-gray-400 mb-1">Categoria</label>
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            >
+              {categoryOptions.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs text-gray-400 mb-1.5">Forma de Pagamento *</label>
+            <div className="grid grid-cols-2 gap-2">
+              {PAYMENT_OPTIONS.map((opt) => {
+                const selected = payment === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => handleSelectPayment(opt.value)}
+                    className={`p-2.5 rounded-xl border text-left text-xs font-semibold flex items-center gap-2 transition cursor-pointer ${
+                      selected
+                        ? 'bg-amber-500/20 border-amber-500 text-amber-400'
+                        : 'bg-[#0B0C0E] border-white/15 text-gray-300 hover:border-white/30'
+                    }`}
+                  >
+                    <i className={`fa-solid ${opt.icon}`} />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs text-gray-400 mb-1.5">
+              {type === 'Entrada'
+                ? 'Em qual conta o valor entrou? *'
+                : 'De qual conta o valor saiu? *'}
+            </label>
+            {bankAccounts.length === 0 ? (
+              <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-3 text-xs text-red-300 space-y-2">
+                <p>Nenhuma conta bancária ou caixa cadastrado.</p>
+                <button
+                  type="button"
+                  onClick={onGoToCreateAccount}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 text-black font-bold text-xs cursor-pointer"
+                >
+                  Cadastrar Conta Agora
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
+                {bankAccounts.map((acc) => {
+                  const selected = bankAccountId === acc.id;
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() => setBankAccountId(acc.id)}
+                      className={`w-full p-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
+                        selected
+                          ? type === 'Entrada'
+                            ? 'bg-emerald-500/20 border-emerald-500 text-white'
+                            : 'bg-red-500/20 border-red-500 text-white'
+                          : 'bg-[#0B0C0E] border-white/15 text-gray-300 hover:border-white/30'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <i
+                          className={`fa-solid ${
+                            acc.type === 'Dinheiro / Caixa'
+                              ? 'fa-cash-register'
+                              : 'fa-building-columns'
+                          } text-xs ${selected ? 'text-amber-400' : 'text-gray-400'}`}
+                        />
+                        <span className="font-bold text-xs sm:text-sm truncate">{acc.name}</span>
+                      </div>
+                      <span className="text-xs text-gray-400 shrink-0 tabular-nums">
+                        Saldo: <strong className="text-emerald-400">{formatBRL(acc.balance)}</strong>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs text-gray-400 mb-1">Observações (opcional)</label>
+            <input
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Detalhes adicionais..."
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={bankAccounts.length === 0}
+            className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm disabled:opacity-40 cursor-pointer"
+          >
+            {editingEntry
+              ? 'Salvar Alterações'
+              : type === 'Entrada'
+                ? 'Registrar Entrada'
+                : 'Registrar Saída'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 

@@ -102,6 +102,21 @@ export interface ExpenseItem {
   notes?: string;
 }
 
+export type FinancialEntryType = 'Entrada' | 'Saída';
+
+export interface FinancialEntryItem {
+  id: string;
+  type: FinancialEntryType;
+  description: string;
+  category: string;
+  amount: number;
+  date: string;
+  payment: PaymentMethod;
+  bankAccountId: string;
+  bankAccountName: string;
+  notes?: string;
+}
+
 export interface AppState {
   settings: ShopSettings;
   services: ServiceItem[];
@@ -111,6 +126,7 @@ export interface AppState {
   bankAccounts: BankAccountItem[];
   expenses: ExpenseItem[];
   expenseCategories: string[];
+  financialEntries: FinancialEntryItem[];
 }
 
 export interface BookingDraft {

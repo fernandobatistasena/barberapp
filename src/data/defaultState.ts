@@ -110,7 +110,7 @@ export function getDefaultExpenses(todayStr: string): ExpenseItem[] {
       status: 'Pago',
       paidDate: todayStr,
       bankAccountId: 'bk2',
-      bankAccountName: 'Conta Digital PJ (PIX / Cartões)',
+      bankAccountName: 'Nubank',
       notes: 'Fornecedor local',
     },
   ];
@@ -195,6 +195,7 @@ export function createDefaultState(): AppState {
     bankAccounts: getDefaultBankAccounts(),
     expenses: getDefaultExpenses(todayStr),
     expenseCategories: getDefaultExpenseCategories(),
+    financialEntries: [],
   };
 }
 
@@ -221,12 +222,19 @@ export function loadAppState(): AppState {
           Array.isArray(parsed.expenseCategories) && parsed.expenseCategories.length > 0
             ? parsed.expenseCategories
             : defaults.expenseCategories,
+        financialEntries: Array.isArray(parsed.financialEntries)
+          ? parsed.financialEntries
+          : defaults.financialEntries,
       };
     }
   } catch {
     // fallback to default state
   }
   return defaults;
+}
+
+export function roundCurrency(val: number): number {
+  return Math.round((Number(val) || 0) * 100) / 100;
 }
 
 export function formatBRL(val: number | string | undefined): string {

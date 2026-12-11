@@ -5,6 +5,7 @@ import {
   AppointmentItem,
   AppointmentStatus,
   BankAccountItem,
+  BarberAbsenceItem,
   BarberItem,
   CategoryKind,
   ClientItem,
@@ -16,6 +17,7 @@ import {
 } from '../types/barber';
 import { formatBRL, getTodayStr } from '../data/defaultState';
 import {
+  AbsenceModal,
   BankAccountModal,
   BarberModal,
   CompleteAppointmentModal,
@@ -55,6 +57,8 @@ interface AdminPanelProps {
   onToggleBarberActive: (id: string) => void;
   onSaveBarber: (data: { id?: string; name: string; role: string; commission: number }) => void;
   onConfirmDeleteBarber: (barberId: string, reassignAction: string) => void;
+  onSaveAbsence: (absence: BarberAbsenceItem, isEdit: boolean) => void;
+  onDeleteAbsence: (id: string) => void;
   onConfirmDeleteClient: (clientId: string, mode: 'keep_finance' | 'purge_all') => void;
   onSaveBankAccount: (account: BankAccountItem, isEdit: boolean) => void;
   onDeleteBankAccount: (id: string) => void;
@@ -84,6 +88,7 @@ const TAB_TITLES: Record<AdminTab, string> = {
   agenda: 'Agenda de Horários',
   servicos: 'Catálogo de Serviços',
   equipe: 'Barbeiros & Equipe',
+  ausencias: 'Ausências & Folgas',
   clientes: 'Base de Clientes',
   financeiro: 'Controle Financeiro',
   configuracoes: 'Configurações da Loja',
@@ -94,6 +99,7 @@ const NAV_ITEMS: { id: AdminTab; icon: string; label: string }[] = [
   { id: 'agenda', icon: 'fa-calendar-days', label: 'Agenda' },
   { id: 'servicos', icon: 'fa-scissors', label: 'Serviços' },
   { id: 'equipe', icon: 'fa-user-tie', label: 'Barbeiros / Equipe' },
+  { id: 'ausencias', icon: 'fa-plane-departure', label: 'Ausências' },
   { id: 'clientes', icon: 'fa-users', label: 'Clientes' },
   { id: 'financeiro', icon: 'fa-wallet', label: 'Financeiro' },
   { id: 'configuracoes', icon: 'fa-gear', label: 'Configurações' },
@@ -114,6 +120,8 @@ export function AdminPanel({
   onToggleBarberActive,
   onSaveBarber,
   onConfirmDeleteBarber,
+  onSaveAbsence,
+  onDeleteAbsence,
   onConfirmDeleteClient,
   onSaveBankAccount,
   onDeleteBankAccount,
@@ -144,6 +152,10 @@ export function AdminPanel({
   const [agendaBarberFilter, setAgendaBarberFilter] = useState('all');
   const [agendaStatusFilter, setAgendaStatusFilter] = useState('all');
 
+  // Absence filters
+  const [absenceBarberFilter, setAbsenceBarberFilter] = useState('all');
+  const [hidePastAbsences, setHidePastAbsences] = useState(false);
+
   // Client search
   const [clientSearch, setClientSearch] = useState('');
 
@@ -165,6 +177,8 @@ export function AdminPanel({
   const [barberModalOpen, setBarberModalOpen] = useState(false);
   const [editingBarber, setEditingBarber] = useState<BarberItem | null>(null);
   const [barberToDelete, setBarberToDelete] = useState<BarberItem | null>(null);
+  const [absenceModalOpen, setAbsenceModalOpen] = useState(false);
+  const [editingAbsence, setEditingAbsence] = useState<BarberAbsenceItem | null>(null);
   const [clientToDelete, setClientToDelete] = useState<ClientItem | null>(null);
 
   // Finance modals
@@ -641,6 +655,12 @@ export function AdminPanel({
                 }`}
               >
                 <i className={`fa-solid ${item.icon} w-4`} /> {item.label}
+                {item.id === 'ausencias' &&
+                  state.absences.filter((abs) => abs.endDate >= todayStr).length > 0 && (
+                    <span className="ml-auto text-xs bg-amber-500/20 text-amber-400 px-2 py-0.5 rounded-full font-semibold">
+                      {state.absences.filter((abs) => abs.endDate >= todayStr).length}
+                    </span>
+                  )}
                 {item.id === 'clientes' && (
                   <span
                     id="sidebar-clients-count"
@@ -1082,6 +1102,159 @@ export function AdminPanel({
                     </div>
                   </div>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {/* ABA: AUSÊNCIAS */}
+          {activeTab === 'ausencias' && (
+            <div id="tab-ausencias" className="admin-tab space-y-5 fade-in">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-sm text-gray-400">
+                  Cadastre viagens, folgas ou períodos indisponíveis. Os horários bloqueados somem
+                  automaticamente da agenda online dos clientes.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingAbsence(null);
+                    setAbsenceModalOpen(true);
+                  }}
+                  className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-sm flex items-center gap-2 cursor-pointer"
+                >
+                  <i className="fa-solid fa-plus" /> Cadastrar Ausência
+                </button>
+              </div>
+
+              <div className="card-surface rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div>
+                    <label className="block text-[11px] text-gray-400 mb-1">Filtrar Profissional</label>
+                    <select
+                      value={absenceBarberFilter}
+                      onChange={(e) => setAbsenceBarberFilter(e.target.value)}
+                      className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-sm text-white"
+                    >
+                      <option value="all">Todos</option>
+                      <option value="team">Somente Equipe Geral</option>
+                      {state.barbers.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hidePastAbsences}
+                    onChange={(e) => setHidePastAbsences(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  Ocultar ausências já encerradas
+                </label>
+              </div>
+
+              <div className="space-y-3">
+                {(() => {
+                  const filtered = state.absences
+                    .filter((abs) => {
+                      if (hidePastAbsences && abs.endDate < todayStr) return false;
+                      if (absenceBarberFilter === 'team') return abs.barberId === 'all';
+                      if (absenceBarberFilter !== 'all') {
+                        return abs.barberId === absenceBarberFilter || abs.barberId === 'all';
+                      }
+                      return true;
+                    })
+                    .sort((a, b) => a.startDate.localeCompare(b.startDate));
+
+                  if (filtered.length === 0) {
+                    return (
+                      <div className="card-surface rounded-2xl p-8 text-center text-sm text-gray-400">
+                        Nenhuma ausência cadastrada. Clique em &quot;Cadastrar Ausência&quot; para
+                        bloquear datas ou horários.
+                      </div>
+                    );
+                  }
+
+                  return filtered.map((abs) => {
+                    const isPast = abs.endDate < todayStr;
+                    const isCurrent = abs.startDate <= todayStr && abs.endDate >= todayStr;
+                    const startBr = abs.startDate.split('-').reverse().join('/');
+                    const endBr = abs.endDate.split('-').reverse().join('/');
+                    const dateDisplay =
+                      abs.startDate === abs.endDate ? startBr : `${startBr} até ${endBr}`;
+                    const timeLabel =
+                      abs.periodType === 'Horário Personalizado'
+                        ? `${abs.startTime} às ${abs.endTime}`
+                        : `${abs.periodType} (${abs.startTime}–${abs.endTime})`;
+                    const resolvedBarberName =
+                      abs.barberId === 'all'
+                        ? 'Todos os Barbeiros'
+                        : state.barbers.find((b) => b.id === abs.barberId)?.name || abs.barberName;
+
+                    return (
+                      <div
+                        key={abs.id}
+                        className="card-surface rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4"
+                      >
+                        <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                          <div className="w-11 h-11 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center text-base shrink-0">
+                            <i className="fa-solid fa-calendar-xmark" />
+                          </div>
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h4 className="font-bold text-white text-sm sm:text-base">
+                                {resolvedBarberName}
+                              </h4>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                  isPast
+                                    ? 'bg-white/10 text-gray-400'
+                                    : isCurrent
+                                      ? 'bg-red-500/15 text-red-400'
+                                      : 'bg-amber-500/15 text-amber-400'
+                                }`}
+                              >
+                                {isPast ? 'Encerrada' : isCurrent ? 'Em andamento' : 'Programada'}
+                              </span>
+                            </div>
+                            <p className="text-xs text-gray-300">
+                              <i className="fa-regular fa-calendar mr-1 text-amber-400" />
+                              <strong>{dateDisplay}</strong> •{' '}
+                              <i className="fa-regular fa-clock mr-1 text-amber-400" />
+                              {timeLabel}
+                            </p>
+                            <p className="text-xs text-gray-400">
+                              Motivo: <span className="text-gray-200">{abs.reason}</span>
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingAbsence(abs);
+                              setAbsenceModalOpen(true);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                          >
+                            <i className="fa-solid fa-pen mr-1" /> Editar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteAbsence(abs.id)}
+                            className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
+                          >
+                            <i className="fa-solid fa-trash mr-1" /> Excluir
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
               </div>
             </div>
           )}
@@ -2471,6 +2644,9 @@ export function AdminPanel({
         isOpen={showNewBookingModal}
         services={state.services}
         barbers={state.barbers}
+        appointments={state.appointments}
+        absences={state.absences}
+        hours={state.settings.hours}
         onClose={() => setShowNewBookingModal(false)}
         onSave={(data) => {
           onAddManualBooking(data);
@@ -2601,6 +2777,17 @@ export function AdminPanel({
         onConfirm={(id, mode) => {
           onConfirmDeleteClient(id, mode);
           setClientToDelete(null);
+        }}
+      />
+
+      <AbsenceModal
+        isOpen={absenceModalOpen}
+        editingAbsence={editingAbsence}
+        barbers={state.barbers}
+        onClose={() => setAbsenceModalOpen(false)}
+        onSave={(absence, isEdit) => {
+          onSaveAbsence(absence, isEdit);
+          setAbsenceModalOpen(false);
         }}
       />
     </div>

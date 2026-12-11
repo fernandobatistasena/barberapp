@@ -6,6 +6,7 @@ import {
   AppointmentItem,
   AppointmentStatus,
   BankAccountItem,
+  BarberAbsenceItem,
   BarberItem,
   CategoryKind,
   ClientItem,
@@ -20,6 +21,7 @@ import {
   AUTH_KEY,
   formatBRL,
   loadAppState,
+  normalizePhoneDigits,
   roundCurrency,
   safeSession,
   safeStorage,
@@ -34,15 +36,22 @@ import {
 } from './firebase';
 import {
   BusySlotItem,
+  cancelClientBookingInCloud,
   checkCloudInitialized,
+  ClientHistoryItem,
   commitOperationsInBatches,
   deleteSingleDoc,
+  getClientHistoryPath,
+  isValidPhoneKey,
   PublicBookingDoc,
+  PublicCancellationDoc,
   seedCloudFromState,
+  serializeAbsence,
   serializeAppointment,
   serializeBankAccount,
   serializeBarber,
   serializeClient,
+  serializeClientHistoryAppt,
   serializeExpense,
   serializeFinancialEntry,
   serializeService,
@@ -83,6 +92,7 @@ export default function App() {
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const processingBookingIdsRef = useRef<Set<string>>(new Set());
+  const processingCancellationIdsRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
     const id = 't_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
@@ -155,6 +165,11 @@ export default function App() {
           updateState((prev) => ({ ...prev, barbers: activeBarbers }));
         }
       },
+      onAbsences: (absences) => {
+        if (!isCloudAdmin && (cloudInitializedRef.current || absences.length > 0)) {
+          updateState((prev) => ({ ...prev, absences }));
+        }
+      },
       onBusySlots: (slots) => {
         setBusySlots(slots);
       },
@@ -209,6 +224,11 @@ export default function App() {
             updateState((prev) => ({ ...prev, barbers }));
           }
         },
+        onAbsences: (absences) => {
+          if (cloudInitializedRef.current || absences.length > 0) {
+            updateState((prev) => ({ ...prev, absences }));
+          }
+        },
         onClients: (clients) => {
           if (cloudInitializedRef.current || clients.length > 0) {
             updateState((prev) => ({ ...prev, clients }));
@@ -242,6 +262,9 @@ export default function App() {
 
           const ops: Parameters<typeof commitOperationsInBatches>[0] = [];
           const workingClients = [...stateRef.current.clients];
+          const serviceDurationMap = new Map(
+            stateRef.current.services.map((s) => [s.id, s.duration])
+          );
 
           pending.forEach((b) => {
             processingBookingIdsRef.current.add(b.id);
@@ -277,6 +300,7 @@ export default function App() {
               serviceId: b.serviceId,
               serviceName: b.serviceName,
               price: b.price,
+              duration: b.duration ?? serviceDurationMap.get(b.serviceId) ?? 30,
               barberId: b.barberId,
               barberName: b.barberName,
               date: b.date,
@@ -296,6 +320,14 @@ export default function App() {
               path: `appointments/${apptObj.id}`,
               data: serializeAppointment(apptObj),
             });
+            const historyPath = getClientHistoryPath(apptObj.clientPhone, apptObj.id);
+            if (historyPath) {
+              ops.push({
+                type: 'set',
+                path: historyPath,
+                data: serializeClientHistoryAppt(apptObj),
+              });
+            }
             ops.push({
               type: 'delete',
               path: `public_bookings/${b.id}`,
@@ -313,6 +345,51 @@ export default function App() {
             .catch((err) => {
               pending.forEach((b) => processingBookingIdsRef.current.delete(b.id));
               console.error('Erro ao processar agendamentos online:', err);
+            });
+        },
+        onPublicCancellations: (cancellations: PublicCancellationDoc[]) => {
+          const pending = cancellations.filter(
+            (c) => !processingCancellationIdsRef.current.has(c.id)
+          );
+          if (pending.length === 0) return;
+
+          const ops: Parameters<typeof commitOperationsInBatches>[0] = [];
+          const cancelledNames: string[] = [];
+
+          pending.forEach((c) => {
+            processingCancellationIdsRef.current.add(c.id);
+            const targetAppt = stateRef.current.appointments.find((a) => a.id === c.id);
+            if (targetAppt) {
+              if (targetAppt.status !== 'Cancelado' && targetAppt.status !== 'Concluído') {
+                const updatedAppt: AppointmentItem = {
+                  ...targetAppt,
+                  status: 'Cancelado',
+                };
+                ops.push({
+                  type: 'set',
+                  path: `appointments/${updatedAppt.id}`,
+                  data: serializeAppointment(updatedAppt),
+                });
+                cancelledNames.push(targetAppt.clientName);
+              }
+            }
+            if (c.slotId) {
+              ops.push({ type: 'delete', path: `busy_slots/${c.slotId}` });
+            }
+            ops.push({ type: 'delete', path: `public_cancellations/${c.id}` });
+          });
+
+          void commitOperationsInBatches(ops)
+            .then(() => {
+              if (cancelledNames.length === 1) {
+                showToast(`${cancelledNames[0]} cancelou o agendamento online.`);
+              } else if (cancelledNames.length > 1) {
+                showToast(`${cancelledNames.length} agendamentos cancelados online.`);
+              }
+            })
+            .catch((err) => {
+              pending.forEach((c) => processingCancellationIdsRef.current.delete(c.id));
+              console.error('Erro ao processar cancelamentos online:', err);
             });
         },
       });
@@ -429,6 +506,7 @@ export default function App() {
       serviceId: params.service.id,
       serviceName: params.service.name,
       price: params.service.price,
+      duration: params.service.duration,
       barberId: params.barber.id,
       barberName: params.barber.name,
       date: params.date,
@@ -471,7 +549,7 @@ export default function App() {
 
     if (isCloudAdmin) {
       const slotId = getSlotDocId(params.barber.id, params.date, params.time);
-      void commitOperationsInBatches([
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
         {
           type: 'set',
           path: `clients/${nextClientObj.id}`,
@@ -490,10 +568,21 @@ export default function App() {
             date: params.date,
             time: params.time,
             status: 'Confirmado',
+            duration: params.service.duration,
+            bookingId: newAppt.id,
             createdAt: serverTimestamp(),
           },
         },
-      ]);
+      ];
+      const historyPath = getClientHistoryPath(params.clientPhone, newAppt.id);
+      if (historyPath) {
+        ops.push({
+          type: 'set',
+          path: historyPath,
+          data: serializeClientHistoryAppt(newAppt),
+        });
+      }
+      void commitOperationsInBatches(ops);
     } else if (cloudInitializedRef.current) {
       void submitPublicBookingToCloud({
         bookingId: apptId,
@@ -516,6 +605,78 @@ export default function App() {
     return newAppt;
   };
 
+  const handleCancelClientAppointment = async (appt: ClientHistoryItem) => {
+    const existingLocal = stateRef.current.appointments.find((a) => a.id === appt.id);
+    const updatedLocalAppt: AppointmentItem | null = existingLocal
+      ? { ...existingLocal, status: 'Cancelado' }
+      : null;
+
+    if (updatedLocalAppt) {
+      updateState((prev) => ({
+        ...prev,
+        appointments: prev.appointments.map((a) => (a.id === appt.id ? updatedLocalAppt : a)),
+      }));
+    }
+
+    const phoneDigits = normalizePhoneDigits(
+      safeSession.get('fsena_client_phone_session') ||
+        existingLocal?.clientPhone ||
+        ''
+    ).slice(0, 15);
+
+    if (isCloudAdmin) {
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [];
+      if (updatedLocalAppt) {
+        ops.push({
+          type: 'set',
+          path: `appointments/${updatedLocalAppt.id}`,
+          data: serializeAppointment(updatedLocalAppt),
+        });
+      }
+      if (isValidPhoneKey(phoneDigits)) {
+        const historyPath = getClientHistoryPath(phoneDigits, appt.id);
+        if (historyPath) {
+          ops.push({
+            type: 'set',
+            path: historyPath,
+            data: serializeClientHistoryAppt({
+              ...(updatedLocalAppt || {
+                id: appt.id,
+                clientId: 'c_' + appt.id,
+                clientName: appt.clientName,
+                clientPhone: phoneDigits,
+                serviceId: appt.serviceId,
+                serviceName: appt.serviceName,
+                price: appt.price,
+                duration: appt.duration,
+                barberId: appt.barberId,
+                barberName: appt.barberName,
+                date: appt.date,
+                time: appt.time,
+                notes: appt.notes,
+                payment: appt.payment,
+                status: 'Cancelado',
+              }),
+              status: 'Cancelado',
+            }),
+          });
+        }
+      }
+      await commitOperationsInBatches(ops);
+      await syncBusySlot(appt.barberId, appt.date, appt.time, 'Cancelado');
+    } else if (cloudInitializedRef.current && isValidPhoneKey(phoneDigits)) {
+      await cancelClientBookingInCloud({
+        apptId: appt.id,
+        phoneDigits,
+        barberId: appt.barberId,
+        date: appt.date,
+        time: appt.time,
+      });
+    }
+
+    showToast('Agendamento cancelado e horário liberado!');
+  };
+
   const handleUpdateApptStatus = (id: string, status: AppointmentStatus) => {
     const current = stateRef.current;
     const existing = current.appointments.find((a) => a.id === id);
@@ -526,8 +687,14 @@ export default function App() {
       status !== 'Concluído' &&
       Boolean(existing.bankAccountId);
 
+    const apptDuration =
+      existing.duration ??
+      current.services.find((s) => s.id === existing.serviceId)?.duration ??
+      30;
+
     const updatedAppt: AppointmentItem = {
       ...existing,
+      duration: apptDuration,
       status,
       bankAccountId: shouldRevert ? undefined : existing.bankAccountId,
       bankAccountName: shouldRevert ? undefined : existing.bankAccountName,
@@ -560,6 +727,14 @@ export default function App() {
           data: serializeAppointment(updatedAppt),
         },
       ];
+      const historyPath = getClientHistoryPath(updatedAppt.clientPhone, updatedAppt.id);
+      if (historyPath) {
+        ops.push({
+          type: 'set',
+          path: historyPath,
+          data: serializeClientHistoryAppt(updatedAppt),
+        });
+      }
       if (nextBank) {
         ops.push({
           type: 'set',
@@ -568,7 +743,14 @@ export default function App() {
         });
       }
       void commitOperationsInBatches(ops);
-      void syncBusySlot(updatedAppt.barberId, updatedAppt.date, updatedAppt.time, status);
+      void syncBusySlot(
+        updatedAppt.barberId,
+        updatedAppt.date,
+        updatedAppt.time,
+        status,
+        apptDuration,
+        updatedAppt.id
+      );
     }
 
     if (shouldRevert) {
@@ -591,8 +773,12 @@ export default function App() {
       ? current.bankAccounts.find((b) => b.id === appt.bankAccountId)
       : undefined;
 
+    const apptDuration =
+      appt.duration ?? current.services.find((s) => s.id === appt.serviceId)?.duration ?? 30;
+
     const updatedAppt: AppointmentItem = {
       ...appt,
+      duration: apptDuration,
       status: 'Confirmado',
       bankAccountId: undefined,
       bankAccountName: undefined,
@@ -621,6 +807,14 @@ export default function App() {
           data: serializeAppointment(updatedAppt),
         },
       ];
+      const historyPath = getClientHistoryPath(updatedAppt.clientPhone, updatedAppt.id);
+      if (historyPath) {
+        ops.push({
+          type: 'set',
+          path: historyPath,
+          data: serializeClientHistoryAppt(updatedAppt),
+        });
+      }
       if (nextBank) {
         ops.push({
           type: 'set',
@@ -629,7 +823,14 @@ export default function App() {
         });
       }
       void commitOperationsInBatches(ops);
-      void syncBusySlot(updatedAppt.barberId, updatedAppt.date, updatedAppt.time, 'Confirmado');
+      void syncBusySlot(
+        updatedAppt.barberId,
+        updatedAppt.date,
+        updatedAppt.time,
+        'Confirmado',
+        apptDuration,
+        updatedAppt.id
+      );
     }
 
     if (acc) {
@@ -651,8 +852,12 @@ export default function App() {
     const acc = current.bankAccounts.find((b) => b.id === bankAccountId);
     if (!appt || !acc || appt.status === 'Concluído') return;
 
+    const apptDuration =
+      appt.duration ?? current.services.find((s) => s.id === appt.serviceId)?.duration ?? 30;
+
     const updatedAppt: AppointmentItem = {
       ...appt,
+      duration: apptDuration,
       status: 'Concluído',
       payment,
       bankAccountId: acc.id,
@@ -679,7 +884,7 @@ export default function App() {
     });
 
     if (isCloudAdmin) {
-      void commitOperationsInBatches([
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
         {
           type: 'set',
           path: `appointments/${updatedAppt.id}`,
@@ -690,8 +895,24 @@ export default function App() {
           path: `bank_accounts/${nextBank.id}`,
           data: serializeBankAccount(nextBank),
         },
-      ]);
-      void syncBusySlot(updatedAppt.barberId, updatedAppt.date, updatedAppt.time, 'Concluído');
+      ];
+      const historyPath = getClientHistoryPath(updatedAppt.clientPhone, updatedAppt.id);
+      if (historyPath) {
+        ops.push({
+          type: 'set',
+          path: historyPath,
+          data: serializeClientHistoryAppt(updatedAppt),
+        });
+      }
+      void commitOperationsInBatches(ops);
+      void syncBusySlot(
+        updatedAppt.barberId,
+        updatedAppt.date,
+        updatedAppt.time,
+        'Concluído',
+        apptDuration,
+        updatedAppt.id
+      );
     }
 
     showToast(
@@ -737,6 +958,7 @@ export default function App() {
       serviceId: data.service.id,
       serviceName: data.service.name,
       price: data.service.price,
+      duration: data.service.duration,
       barberId: data.barber.id,
       barberName: data.barber.name,
       date: data.date,
@@ -762,7 +984,7 @@ export default function App() {
     });
 
     if (isCloudAdmin) {
-      void commitOperationsInBatches([
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
         {
           type: 'set',
           path: `clients/${nextClient.id}`,
@@ -773,8 +995,24 @@ export default function App() {
           path: `appointments/${newAppt.id}`,
           data: serializeAppointment(newAppt),
         },
-      ]);
-      void syncBusySlot(newAppt.barberId, newAppt.date, newAppt.time, 'Confirmado');
+      ];
+      const historyPath = getClientHistoryPath(newAppt.clientPhone, newAppt.id);
+      if (historyPath) {
+        ops.push({
+          type: 'set',
+          path: historyPath,
+          data: serializeClientHistoryAppt(newAppt),
+        });
+      }
+      void commitOperationsInBatches(ops);
+      void syncBusySlot(
+        newAppt.barberId,
+        newAppt.date,
+        newAppt.time,
+        'Confirmado',
+        newAppt.duration,
+        newAppt.id
+      );
     }
 
     showToast('Encaixe agendado!');
@@ -883,22 +1121,36 @@ export default function App() {
       return updated;
     });
 
+    const removedAbsences = current.absences.filter((abs) => abs.barberId === barberId);
+
     updateState((prev) => ({
       ...prev,
       barbers: prev.barbers.filter((b) => b.id !== barberId),
       appointments: nextAppointments,
+      absences: prev.absences.filter((abs) => abs.barberId !== barberId),
     }));
 
     if (isCloudAdmin) {
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [
         { type: 'delete', path: `barbers/${barberId}` },
       ];
+      removedAbsences.forEach((abs) => {
+        ops.push({ type: 'delete', path: `barber_absences/${abs.id}` });
+      });
       changedAppointments.forEach((a) => {
         ops.push({
           type: 'set',
           path: `appointments/${a.id}`,
           data: serializeAppointment(a),
         });
+        const historyPath = getClientHistoryPath(a.clientPhone, a.id);
+        if (historyPath) {
+          ops.push({
+            type: 'set',
+            path: historyPath,
+            data: serializeClientHistoryAppt(a),
+          });
+        }
       });
       cancelledSlots.forEach((a) => {
         const slotId = getSlotDocId(barberId, a.date, a.time);
@@ -908,6 +1160,36 @@ export default function App() {
     }
 
     showToast('Barbeiro removido da equipe.');
+  };
+
+  const handleSaveAbsence = (absence: BarberAbsenceItem, isEdit: boolean) => {
+    updateState((prev) => ({
+      ...prev,
+      absences: isEdit
+        ? prev.absences.map((a) => (a.id === absence.id ? absence : a))
+        : [...prev.absences, absence],
+    }));
+
+    if (isCloudAdmin) {
+      void writeSingleDoc(`barber_absences/${absence.id}`, serializeAbsence(absence));
+    }
+
+    showToast(
+      isEdit ? 'Ausência atualizada com sucesso!' : 'Ausência cadastrada e bloqueada na agenda!'
+    );
+  };
+
+  const handleDeleteAbsence = (id: string) => {
+    updateState((prev) => ({
+      ...prev,
+      absences: prev.absences.filter((a) => a.id !== id),
+    }));
+
+    if (isCloudAdmin) {
+      void deleteSingleDoc(`barber_absences/${id}`);
+    }
+
+    showToast('Ausência removida e horários liberados.');
   };
 
   const handleConfirmDeleteClient = (
@@ -987,6 +1269,10 @@ export default function App() {
         ops.push({ type: 'delete', path: `appointments/${a.id}` });
         const slotId = getSlotDocId(a.barberId, a.date, a.time);
         ops.push({ type: 'delete', path: `busy_slots/${slotId}` });
+        const historyPath = getClientHistoryPath(a.clientPhone, a.id);
+        if (historyPath) {
+          ops.push({ type: 'delete', path: historyPath });
+        }
       });
       updatedAppointments.forEach((a) => {
         ops.push({
@@ -994,6 +1280,14 @@ export default function App() {
           path: `appointments/${a.id}`,
           data: serializeAppointment(a),
         });
+        const historyPath = getClientHistoryPath(a.clientPhone, a.id);
+        if (historyPath) {
+          ops.push({
+            type: 'set',
+            path: historyPath,
+            data: serializeClientHistoryAppt(a),
+          });
+        }
         if (a.status === 'Cancelado') {
           const slotId = getSlotDocId(a.barberId, a.date, a.time);
           ops.push({ type: 'delete', path: `busy_slots/${slotId}` });
@@ -1627,6 +1921,7 @@ export default function App() {
           busySlots={busySlots}
           onRequestBarberArea={handleRequestBarberArea}
           onConfirmBooking={handleClientBooking}
+          onCancelClientAppointment={handleCancelClientAppointment}
         />
       ) : (
         <AdminPanel
@@ -1642,6 +1937,8 @@ export default function App() {
           onToggleBarberActive={handleToggleBarberActive}
           onSaveBarber={handleSaveBarber}
           onConfirmDeleteBarber={handleConfirmDeleteBarber}
+          onSaveAbsence={handleSaveAbsence}
+          onDeleteAbsence={handleDeleteAbsence}
           onConfirmDeleteClient={handleConfirmDeleteClient}
           onSaveBankAccount={handleSaveBankAccount}
           onDeleteBankAccount={handleDeleteBankAccount}

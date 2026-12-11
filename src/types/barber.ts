@@ -72,8 +72,28 @@ export interface AppointmentItem {
   notes?: string;
   status: AppointmentStatus;
   payment: PaymentMethod;
+  duration?: number;
   bankAccountId?: string;
   bankAccountName?: string;
+}
+
+export type AbsencePeriodType =
+  | 'Dia Inteiro'
+  | 'Manhã'
+  | 'Tarde'
+  | 'Noite'
+  | 'Horário Personalizado';
+
+export interface BarberAbsenceItem {
+  id: string;
+  barberId: string;
+  barberName: string;
+  startDate: string;
+  endDate: string;
+  periodType: AbsencePeriodType;
+  startTime: string;
+  endTime: string;
+  reason: string;
 }
 
 export type BankAccountType = 'Conta Corrente' | 'Dinheiro / Caixa';
@@ -125,6 +145,7 @@ export interface AppState {
   barbers: BarberItem[];
   clients: ClientItem[];
   appointments: AppointmentItem[];
+  absences: BarberAbsenceItem[];
   bankAccounts: BankAccountItem[];
   expenses: ExpenseItem[];
   expenseCategories: string[];
@@ -144,6 +165,7 @@ export type AdminTab =
   | 'agenda'
   | 'servicos'
   | 'equipe'
+  | 'ausencias'
   | 'clientes'
   | 'financeiro'
   | 'configuracoes';

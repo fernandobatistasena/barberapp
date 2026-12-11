@@ -1,11 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AbsencePeriodType,
   AppointmentItem,
   BankAccountItem,
   BankAccountType,
+  BarberAbsenceItem,
   BarberItem,
   CategoryKind,
   ClientItem,
+  DayHours,
   ExpenseCategory,
   ExpenseItem,
   FinancialEntryItem,
@@ -13,7 +16,14 @@ import {
   PaymentMethod,
   ServiceItem,
 } from '../types/barber';
-import { formatBRL, getTodayStr } from '../data/defaultState';
+import {
+  computeSlotStatuses,
+  formatBRL,
+  formatPhoneInput,
+  generateTimeSlots,
+  getTodayStr,
+  timeToMinutes,
+} from '../data/defaultState';
 
 const PAYMENT_OPTIONS: { value: PaymentMethod; label: string; icon: string }[] = [
   { value: 'PIX', label: 'PIX', icon: 'fa-qrcode' },
@@ -34,6 +44,9 @@ interface NewBookingModalProps {
   isOpen: boolean;
   services: ServiceItem[];
   barbers: BarberItem[];
+  appointments?: AppointmentItem[];
+  absences?: BarberAbsenceItem[];
+  hours?: DayHours[];
   onClose: () => void;
   onSave: (data: {
     clientName: string;
@@ -50,6 +63,9 @@ export function NewBookingModal({
   isOpen,
   services,
   barbers,
+  appointments = [],
+  absences = [],
+  hours = [],
   onClose,
   onSave,
 }: NewBookingModalProps) {
@@ -74,6 +90,86 @@ export function NewBookingModal({
     }
   }, [isOpen, services, barbers]);
 
+  const conflictInfo = useMemo(() => {
+    const srv = services.find((s) => s.id === serviceId);
+    if (!srv || !barberId || !date || !time) {
+      return { warning: null as string | null, suggestedSlots: [] as string[] };
+    }
+    const dur = Math.max(5, Number(srv.duration) || 30);
+    const startMin = timeToMinutes(time);
+    const endMin = startMin + dur;
+    const serviceDurationMap = new Map(services.map((s) => [s.id, s.duration]));
+
+    const dayAbsences = absences.filter(
+      (abs) =>
+        date >= abs.startDate &&
+        date <= abs.endDate &&
+        (abs.barberId === 'all' || abs.barberId === barberId)
+    );
+
+    const matchedAbsence = dayAbsences.find((abs) => {
+      const aStart = timeToMinutes(abs.startTime);
+      const aEnd = timeToMinutes(abs.endTime);
+      return startMin < aEnd && endMin > aStart;
+    });
+
+    const busyIntervals = appointments
+      .filter((a) => a.date === date && a.barberId === barberId && a.status !== 'Cancelado')
+      .map((a) => {
+        const aStart = timeToMinutes(a.time);
+        const aDur = Math.max(5, Number(a.duration ?? serviceDurationMap.get(a.serviceId)) || 30);
+        return {
+          startMin: aStart,
+          endMin: aStart + aDur,
+          label: `${a.time} (${a.clientName} - ${aDur} min)`,
+        };
+      });
+
+    const matchedAppt = busyIntervals.find((b) => startMin < b.endMin && endMin > b.startMin);
+
+    let suggestedSlots: string[] = [];
+    if (hours.length === 7) {
+      const [y, m, d] = date.split('-').map(Number);
+      const dayIdx = new Date(y, m - 1, d).getDay();
+      const sched = hours[dayIdx];
+      if (sched && sched.open) {
+        const raw = generateTimeSlots(sched.start, sched.end, sched.lunchStart, sched.lunchEnd, 30);
+        suggestedSlots = computeSlotStatuses({
+          slots: raw,
+          serviceDurationMin: dur,
+          scheduleStart: sched.start,
+          scheduleEnd: sched.end,
+          lunchStart: sched.lunchStart,
+          lunchEnd: sched.lunchEnd,
+          busyIntervals,
+          absences: dayAbsences.map((a) => ({
+            startTime: a.startTime,
+            endTime: a.endTime,
+            reason: a.reason,
+          })),
+        })
+          .filter((st) => st.available)
+          .map((st) => st.time)
+          .slice(0, 8);
+      }
+    }
+
+    if (matchedAbsence) {
+      return {
+        warning: `Atenção: barbeiro ausente nesse horário (${matchedAbsence.startTime}–${matchedAbsence.endTime}: ${matchedAbsence.reason}).`,
+        suggestedSlots,
+      };
+    }
+    if (matchedAppt) {
+      return {
+        warning: `Conflito de horário: sobrepõe atendimento das ${matchedAppt.label}.`,
+        suggestedSlots,
+      };
+    }
+
+    return { warning: null, suggestedSlots };
+  }, [services, serviceId, barberId, date, time, appointments, absences, hours]);
+
   if (!isOpen) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -97,7 +193,7 @@ export function NewBookingModal({
       id="modal-new-booking"
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
     >
-      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4">
+      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4 max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <h3 className="font-bold text-white">Novo Agendamento / Encaixe</h3>
           <button
@@ -123,7 +219,7 @@ export function NewBookingModal({
             id="mb-client-phone"
             required
             value={clientPhone}
-            onChange={(e) => setClientPhone(e.target.value)}
+            onChange={(e) => setClientPhone(formatPhoneInput(e.target.value))}
             placeholder="WhatsApp (38) 99999-9999"
             className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
           />
@@ -136,7 +232,7 @@ export function NewBookingModal({
           >
             {services.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.name} — {formatBRL(s.price)}
+                {s.name} ({s.duration} min) — {formatBRL(s.price)}
               </option>
             ))}
           </select>
@@ -171,6 +267,35 @@ export function NewBookingModal({
               className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
             />
           </div>
+
+          {conflictInfo.warning && (
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 space-y-2">
+              <p className="font-semibold">
+                <i className="fa-solid fa-triangle-exclamation mr-1.5" />
+                {conflictInfo.warning}
+              </p>
+              {conflictInfo.suggestedSlots.length > 0 && (
+                <div>
+                  <span className="text-[11px] text-gray-300 block mb-1">
+                    Horários livres compatíveis com a duração:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {conflictInfo.suggestedSlots.map((slot) => (
+                      <button
+                        key={slot}
+                        type="button"
+                        onClick={() => setTime(slot)}
+                        className="px-2 py-1 rounded-lg bg-[#0B0C0E] hover:bg-amber-500 text-white hover:text-black border border-white/15 text-[11px] font-semibold cursor-pointer transition"
+                      >
+                        {slot}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <select
             id="mb-payment"
             value={payment}
@@ -2061,6 +2186,275 @@ export function FinancialEntryModal({
               : type === 'Entrada'
                 ? 'Registrar Entrada'
                 : 'Registrar Saída'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/* ========================================================================= */
+/* 13. MODAL CADASTRO DE AUSÊNCIA / FOLGA DE BARBEIRO                        */
+/* ========================================================================= */
+const ABSENCE_PERIOD_PRESETS: {
+  type: AbsencePeriodType;
+  label: string;
+  start: string;
+  end: string;
+  hint: string;
+}[] = [
+  { type: 'Dia Inteiro', label: 'Dia Inteiro', start: '00:00', end: '23:59', hint: '00:00 às 23:59' },
+  { type: 'Manhã', label: 'Manhã', start: '00:00', end: '12:00', hint: 'Até 12:00' },
+  { type: 'Tarde', label: 'Tarde', start: '12:00', end: '18:00', hint: '12:00 às 18:00' },
+  { type: 'Noite', label: 'Noite', start: '18:00', end: '23:59', hint: 'A partir das 18:00' },
+  {
+    type: 'Horário Personalizado',
+    label: 'Faixa de Horário',
+    start: '09:00',
+    end: '12:00',
+    hint: 'Definir início e fim',
+  },
+];
+
+interface AbsenceModalProps {
+  isOpen: boolean;
+  editingAbsence: BarberAbsenceItem | null;
+  barbers: BarberItem[];
+  onClose: () => void;
+  onSave: (absence: BarberAbsenceItem, isEdit: boolean) => void;
+}
+
+export function AbsenceModal({
+  isOpen,
+  editingAbsence,
+  barbers,
+  onClose,
+  onSave,
+}: AbsenceModalProps) {
+  const [barberId, setBarberId] = useState<string>('all');
+  const [startDate, setStartDate] = useState<string>(getTodayStr());
+  const [endDate, setEndDate] = useState<string>(getTodayStr());
+  const [periodType, setPeriodType] = useState<AbsencePeriodType>('Dia Inteiro');
+  const [startTime, setStartTime] = useState<string>('00:00');
+  const [endTime, setEndTime] = useState<string>('23:59');
+  const [reason, setReason] = useState<string>('');
+  const [formError, setFormError] = useState<string>('');
+
+  useEffect(() => {
+    if (isOpen) {
+      if (editingAbsence) {
+        setBarberId(editingAbsence.barberId);
+        setStartDate(editingAbsence.startDate);
+        setEndDate(editingAbsence.endDate);
+        setPeriodType(editingAbsence.periodType);
+        setStartTime(editingAbsence.startTime);
+        setEndTime(editingAbsence.endTime);
+        setReason(editingAbsence.reason);
+      } else {
+        const today = getTodayStr();
+        setBarberId(barbers[0]?.id || 'all');
+        setStartDate(today);
+        setEndDate(today);
+        setPeriodType('Dia Inteiro');
+        setStartTime('00:00');
+        setEndTime('23:59');
+        setReason('');
+      }
+      setFormError('');
+    }
+  }, [isOpen, editingAbsence, barbers]);
+
+  if (!isOpen) return null;
+
+  const handleSelectPeriod = (preset: (typeof ABSENCE_PERIOD_PRESETS)[number]) => {
+    setPeriodType(preset.type);
+    if (preset.type !== 'Horário Personalizado') {
+      setStartTime(preset.start);
+      setEndTime(preset.end);
+    } else if (startTime === '00:00' && endTime === '23:59') {
+      setStartTime('09:00');
+      setEndTime('12:00');
+    }
+    setFormError('');
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const safeEndDate = endDate >= startDate ? endDate : startDate;
+    if (timeToMinutes(endTime) <= timeToMinutes(startTime)) {
+      setFormError('O horário final da ausência deve ser maior que o horário inicial.');
+      return;
+    }
+
+    const chosenBarberName =
+      barberId === 'all'
+        ? 'Todos os Barbeiros'
+        : barbers.find((b) => b.id === barberId)?.name || 'Barbeiro';
+
+    onSave(
+      {
+        id: editingAbsence ? editingAbsence.id : 'abs' + Date.now(),
+        barberId,
+        barberName: chosenBarberName,
+        startDate,
+        endDate: safeEndDate,
+        periodType,
+        startTime,
+        endTime,
+        reason: reason.trim(),
+      },
+      Boolean(editingAbsence)
+    );
+  };
+
+  return (
+    <div
+      id="modal-absence"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="card-surface rounded-2xl max-w-lg w-full p-6 space-y-4 border border-amber-500/30 max-h-[92vh] overflow-y-auto fade-in">
+        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl gold-gradient text-black flex items-center justify-center font-bold">
+              <i className="fa-solid fa-plane-departure" />
+            </div>
+            <div>
+              <h3 className="font-bold text-white">
+                {editingAbsence ? 'Editar Ausência' : 'Cadastrar Ausência'}
+              </h3>
+              <p className="text-xs text-gray-400">
+                Bloqueia automaticamente os horários na agenda dos clientes
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <i className="fa-solid fa-xmark" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs text-gray-400 mb-1">Profissional *</label>
+            <select
+              value={barberId}
+              onChange={(e) => setBarberId(e.target.value)}
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            >
+              <option value="all">Todos os Barbeiros (Barbearia / Equipe)</option>
+              {barbers.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">Data Inicial *</label>
+              <input
+                type="date"
+                required
+                value={startDate}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setStartDate(val);
+                  if (endDate < val) setEndDate(val);
+                }}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">Data Final *</label>
+              <input
+                type="date"
+                required
+                min={startDate}
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs text-gray-400 mb-2">Turno / Período da Ausência *</label>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {ABSENCE_PERIOD_PRESETS.map((preset) => {
+                const selected = periodType === preset.type;
+                return (
+                  <button
+                    key={preset.type}
+                    type="button"
+                    onClick={() => handleSelectPeriod(preset)}
+                    className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                      selected
+                        ? 'bg-amber-500/20 border-amber-500 text-amber-400'
+                        : 'bg-[#0B0C0E] border-white/15 text-gray-300 hover:border-white/30'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">{preset.label}</div>
+                    <div className="text-[10px] text-gray-400 mt-0.5">{preset.hint}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {periodType === 'Horário Personalizado' && (
+            <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-[#0B0C0E] border border-white/10">
+              <div>
+                <label className="block text-xs text-gray-400 mb-1">Das (Início) *</label>
+                <input
+                  type="time"
+                  required
+                  value={startTime}
+                  onChange={(e) => {
+                    setStartTime(e.target.value);
+                    setFormError('');
+                  }}
+                  className="w-full bg-[#13151A] border border-white/15 rounded-xl px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-gray-400 mb-1">Até (Fim) *</label>
+                <input
+                  type="time"
+                  required
+                  value={endTime}
+                  onChange={(e) => {
+                    setEndTime(e.target.value);
+                    setFormError('');
+                  }}
+                  className="w-full bg-[#13151A] border border-white/15 rounded-xl px-3 py-2 text-sm text-white"
+                />
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs text-gray-400 mb-1">Motivo da Ausência *</label>
+            <input
+              type="text"
+              required
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="Ex: Viagem, consulta médica, folga programada..."
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+
+          {formError && <p className="text-xs text-red-400 font-medium">{formError}</p>}
+
+          <button
+            type="submit"
+            className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
+          >
+            {editingAbsence ? 'Salvar Alterações' : 'Cadastrar Ausência'}
           </button>
         </form>
       </div>

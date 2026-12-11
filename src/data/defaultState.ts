@@ -201,6 +201,7 @@ export function createDefaultState(): AppState {
         payment: 'Cartão Débito',
       },
     ],
+    absences: [],
     bankAccounts: getDefaultBankAccounts(),
     expenses: getDefaultExpenses(todayStr),
     expenseCategories: getDefaultExpenseCategories(),
@@ -228,6 +229,7 @@ export function loadAppState(): AppState {
             }))
           : defaults.bankAccounts,
         expenses: Array.isArray(parsed.expenses) ? parsed.expenses : defaults.expenses,
+        absences: Array.isArray(parsed.absences) ? parsed.absences : defaults.absences,
         expenseCategories:
           Array.isArray(parsed.expenseCategories) && parsed.expenseCategories.length > 0
             ? parsed.expenseCategories
@@ -255,6 +257,28 @@ export function formatBRL(val: number | string | undefined): string {
   return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
 
+export function normalizePhoneDigits(phone: string): string {
+  return String(phone || '').replace(/\D/g, '');
+}
+
+export function formatPhoneInput(raw: string): string {
+  const digits = normalizePhoneDigits(raw).slice(0, 11);
+  if (digits.length === 0) return '';
+  if (digits.length <= 2) return `(${digits}`;
+  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  if (digits.length <= 10) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+}
+
+export function timeToMinutes(t: string): number {
+  const [h, m] = String(t || '00:00')
+    .split(':')
+    .map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+
 export function generateTimeSlots(
   start: string,
   end: string,
@@ -263,17 +287,13 @@ export function generateTimeSlots(
   stepMin: number
 ): string[] {
   if (!start || !end) return [];
-  const toMin = (t: string) => {
-    const [h, m] = t.split(':').map(Number);
-    return h * 60 + m;
-  };
   const toStr = (m: number) =>
     `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 
-  let cur = toMin(start);
-  const endM = toMin(end);
-  const lStart = lunchStart ? toMin(lunchStart) : -1;
-  const lEnd = lunchEnd ? toMin(lunchEnd) : -1;
+  let cur = timeToMinutes(start);
+  const endM = timeToMinutes(end);
+  const lStart = lunchStart ? timeToMinutes(lunchStart) : -1;
+  const lEnd = lunchEnd ? timeToMinutes(lunchEnd) : -1;
   const list: string[] = [];
 
   while (cur < endM) {
@@ -284,4 +304,69 @@ export function generateTimeSlots(
   }
 
   return list;
+}
+
+export interface BusyInterval {
+  startMin: number;
+  endMin: number;
+}
+
+export interface SlotStatusResult {
+  time: string;
+  available: boolean;
+  reason?: 'busy' | 'absence' | 'bounds';
+  absenceReason?: string;
+}
+
+export function computeSlotStatuses(params: {
+  slots: string[];
+  serviceDurationMin: number;
+  scheduleStart: string;
+  scheduleEnd: string;
+  lunchStart?: string;
+  lunchEnd?: string;
+  busyIntervals: BusyInterval[];
+  absences: { startTime: string; endTime: string; reason: string }[];
+}): SlotStatusResult[] {
+  const dur = Math.max(5, Number(params.serviceDurationMin) || 30);
+  const openMin = timeToMinutes(params.scheduleStart);
+  const closeMin = timeToMinutes(params.scheduleEnd);
+  const lStart = params.lunchStart ? timeToMinutes(params.lunchStart) : -1;
+  const lEnd = params.lunchEnd ? timeToMinutes(params.lunchEnd) : -1;
+
+  return params.slots.map((time) => {
+    const startMin = timeToMinutes(time);
+    const endMin = startMin + dur;
+
+    if (startMin < openMin || endMin > closeMin) {
+      return { time, available: false, reason: 'bounds' };
+    }
+
+    if (lStart >= 0 && lEnd > lStart && startMin < lEnd && endMin > lStart) {
+      return { time, available: false, reason: 'bounds' };
+    }
+
+    const matchingAbsence = params.absences.find((abs) => {
+      const aStart = timeToMinutes(abs.startTime);
+      const aEnd = timeToMinutes(abs.endTime);
+      return startMin < aEnd && endMin > aStart;
+    });
+    if (matchingAbsence) {
+      return {
+        time,
+        available: false,
+        reason: 'absence',
+        absenceReason: matchingAbsence.reason,
+      };
+    }
+
+    const hasBusyOverlap = params.busyIntervals.some(
+      (b) => startMin < b.endMin && endMin > b.startMin
+    );
+    if (hasBusyOverlap) {
+      return { time, available: false, reason: 'busy' };
+    }
+
+    return { time, available: true };
+  });
 }

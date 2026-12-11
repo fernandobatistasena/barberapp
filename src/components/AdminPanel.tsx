@@ -73,6 +73,10 @@ interface AdminPanelProps {
   onDeleteCategory: (name: string, kind: CategoryKind) => void;
   onSaveSettings: (settings: ShopSettings) => void;
   onShowToast: (msg: string, type?: 'success' | 'error') => void;
+  cloudUserEmail?: string | null;
+  isCloudConnected?: boolean;
+  onConnectGoogleCloud?: () => Promise<void>;
+  onForcePushLocalToCloud?: () => Promise<void>;
 }
 
 const TAB_TITLES: Record<AdminTab, string> = {
@@ -124,6 +128,10 @@ export function AdminPanel({
   onDeleteCategory,
   onSaveSettings,
   onShowToast,
+  cloudUserEmail = null,
+  isCloudConnected = false,
+  onConnectGoogleCloud,
+  onForcePushLocalToCloud,
 }: AdminPanelProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>('resumo');
@@ -508,9 +516,32 @@ export function AdminPanel({
     const reader = new FileReader();
     reader.onload = (ev) => {
       const result = ev.target?.result;
-      if (typeof result === 'string') {
+      if (typeof result !== 'string') return;
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 256;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setSettingsForm((prev) => ({ ...prev, logo: result }));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressed = canvas.toDataURL('image/webp', 0.85);
+        setSettingsForm((prev) => ({
+          ...prev,
+          logo: compressed.length < result.length ? compressed : result,
+        }));
+      };
+      img.onerror = () => {
         setSettingsForm((prev) => ({ ...prev, logo: result }));
-      }
+      };
+      img.src = result;
     };
     reader.readAsDataURL(file);
   };
@@ -659,6 +690,16 @@ export function AdminPanel({
             </p>
           </div>
           <div className="flex items-center gap-2.5">
+            {!isCloudConnected && onConnectGoogleCloud && (
+              <button
+                type="button"
+                onClick={() => void onConnectGoogleCloud()}
+                className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500 text-amber-400 hover:text-black border border-amber-500/30 text-xs sm:text-sm font-semibold flex items-center gap-2 transition cursor-pointer"
+              >
+                <i className="fa-brands fa-google" />
+                <span className="hidden sm:inline">Sincronizar Nuvem</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowNewBookingModal(true)}
@@ -2360,6 +2401,55 @@ export function AdminPanel({
                       />
                     </div>
                   </div>
+                </div>
+
+                {/* Sincronização na Nuvem */}
+                <div className="card-surface rounded-2xl p-6 space-y-4">
+                  <h3 className="font-bold text-lg text-white border-b border-white/10 pb-3 flex items-center gap-2">
+                    <i className="fa-solid fa-cloud text-amber-400" /> Sincronização na Nuvem
+                  </h3>
+                  {isCloudConnected ? (
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div>
+                        <p className="text-sm text-white font-semibold">
+                          Conta conectada: <span className="text-amber-400">{cloudUserEmail}</span>
+                        </p>
+                        <p className="text-xs text-gray-400 mt-1">
+                          Todos os agendamentos, clientes, contas bancárias, lançamentos e configurações são salvos automaticamente na nuvem.
+                        </p>
+                      </div>
+                      {onForcePushLocalToCloud && (
+                        <button
+                          type="button"
+                          onClick={() => void onForcePushLocalToCloud()}
+                          className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition cursor-pointer flex items-center gap-2"
+                        >
+                          <i className="fa-solid fa-cloud-arrow-up text-amber-400" />
+                          Reenviar Dados para a Nuvem
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div>
+                        <p className="text-sm text-white font-semibold">
+                          Sincronização em nuvem desativada neste navegador
+                        </p>
+                        <p className="text-xs text-gray-400 mt-1">
+                          Entre com sua conta Google autorizada para manter os dados sincronizados em todos os seus aparelhos.
+                        </p>
+                      </div>
+                      {onConnectGoogleCloud && (
+                        <button
+                          type="button"
+                          onClick={() => void onConnectGoogleCloud()}
+                          className="px-4 py-2.5 rounded-xl gold-gradient text-black font-bold text-xs transition cursor-pointer flex items-center gap-2"
+                        >
+                          <i className="fa-brands fa-google" /> Conectar Conta Google
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex justify-end">

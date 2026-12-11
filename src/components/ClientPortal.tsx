@@ -7,9 +7,11 @@ import {
   ServiceItem,
 } from '../types/barber';
 import { formatBRL, generateTimeSlots, getTodayStr } from '../data/defaultState';
+import type { BusySlotItem } from '../services/firestoreSync';
 
 interface ClientPortalProps {
   state: AppState;
+  busySlots?: BusySlotItem[];
   onRequestBarberArea: () => void;
   onConfirmBooking: (params: {
     clientName: string;
@@ -24,6 +26,7 @@ interface ClientPortalProps {
 
 export function ClientPortal({
   state,
+  busySlots = [],
   onRequestBarberArea,
   onConfirmBooking,
 }: ClientPortalProps) {
@@ -133,12 +136,16 @@ export function ClientPortal({
       schedule.lunchEnd,
       30
     );
-    const busyTimes = state.appointments
+    const localBusy = state.appointments
       .filter(
         (a) =>
           a.date === dateVal && a.barberId === draft.barber?.id && a.status !== 'Cancelado'
       )
       .map((a) => a.time);
+    const cloudBusy = busySlots
+      .filter((sItem) => sItem.date === dateVal && sItem.barberId === draft.barber?.id)
+      .map((sItem) => sItem.time);
+    const busyTimes = Array.from(new Set([...localBusy, ...cloudBusy]));
 
     return {
       statusNode: (

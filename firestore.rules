@@ -1,0 +1,394 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'fernandobatistasena@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTimeStr(t) {
+      return t is string && t.size() == 5 && t.matches('^\\d{2}:\\d{2}$');
+    }
+
+    function isValidPayment(p) {
+      return p is string && p in ['PIX', 'Cartão Débito', 'Cartão Crédito', 'Dinheiro', 'Pix', 'Cartão'];
+    }
+
+    // --- Validation Blueprints ---
+    function isValidShopPublic(data) {
+      return data.keys().hasAll([
+          'name', 'slogan', 'phone', 'logo', 'cep', 'street', 'number',
+          'neighborhood', 'city', 'state', 'mapsUrl', 'hours', 'initialized', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'slogan', 'phone', 'logo', 'cep', 'street', 'number',
+          'neighborhood', 'city', 'state', 'mapsUrl', 'hours', 'initialized', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.slogan is string && data.slogan.size() <= 240 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.logo is string && data.logo.size() <= 400000 &&
+        data.cep is string && data.cep.size() <= 20 &&
+        data.street is string && data.street.size() <= 160 &&
+        data.number is string && data.number.size() <= 30 &&
+        data.neighborhood is string && data.neighborhood.size() <= 120 &&
+        data.city is string && data.city.size() <= 120 &&
+        data.state is string && data.state.size() <= 10 &&
+        data.mapsUrl is string && data.mapsUrl.size() <= 500 &&
+        data.hours is list && data.hours.size() <= 7 &&
+        (data.hours.size() == 0 || data.hours[0] is map) &&
+        data.initialized is bool &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidShopPrivate(data) {
+      return data.keys().hasAll([
+          'adminUser', 'adminPass', 'expenseCategories', 'incomeCategories', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'adminUser', 'adminPass', 'expenseCategories', 'incomeCategories', 'updatedAt'
+        ]) &&
+        data.adminUser is string && data.adminUser.size() >= 1 && data.adminUser.size() <= 80 &&
+        data.adminPass is string && data.adminPass.size() >= 1 && data.adminPass.size() <= 80 &&
+        data.expenseCategories is list && data.expenseCategories.size() >= 1 && data.expenseCategories.size() <= 60 &&
+        data.expenseCategories[0] is string &&
+        data.incomeCategories is list && data.incomeCategories.size() >= 1 && data.incomeCategories.size() <= 60 &&
+        data.incomeCategories[0] is string &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'name', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'name', 'createdAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.createdAt == request.time;
+    }
+
+    function isValidService(data, docId) {
+      return data.keys().hasAll(['id', 'name', 'price', 'duration', 'desc', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'price', 'duration', 'desc', 'updatedAt']) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.price is number && data.price >= 0 && data.price <= 100000 &&
+        data.duration is number && data.duration >= 5 && data.duration <= 600 &&
+        data.desc is string && data.desc.size() <= 400 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidBarber(data, docId) {
+      return data.keys().hasAll(['id', 'name', 'role', 'commission', 'active', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'role', 'commission', 'active', 'updatedAt']) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.role is string && data.role.size() <= 120 &&
+        data.commission is number && data.commission >= 0 && data.commission <= 100 &&
+        data.active is bool &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidBusySlot(data) {
+      return data.keys().hasAll(['barberId', 'date', 'time', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['barberId', 'date', 'time', 'status', 'createdAt']) &&
+        isValidId(data.barberId) &&
+        isValidDateStr(data.date) &&
+        isValidTimeStr(data.time) &&
+        data.status in ['Confirmado', 'Em Atendimento', 'Concluído'] &&
+        data.createdAt == request.time;
+    }
+
+    function isValidPublicBooking(data, docId) {
+      return data.keys().hasAll([
+          'id', 'clientName', 'clientPhone', 'serviceId', 'serviceName',
+          'price', 'barberId', 'barberName', 'date', 'time', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'clientName', 'clientPhone', 'serviceId', 'serviceName',
+          'price', 'barberId', 'barberName', 'date', 'time', 'notes', 'createdAt'
+        ]) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120 &&
+        data.clientPhone is string && data.clientPhone.size() >= 1 && data.clientPhone.size() <= 30 &&
+        isValidId(data.serviceId) &&
+        data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 120 &&
+        data.price is number && data.price >= 0 && data.price <= 100000 &&
+        isValidId(data.barberId) &&
+        data.barberName is string && data.barberName.size() >= 1 && data.barberName.size() <= 120 &&
+        isValidDateStr(data.date) &&
+        isValidTimeStr(data.time) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.createdAt == request.time;
+    }
+
+    function isValidClient(data, docId) {
+      return data.keys().hasAll(['id', 'name', 'phone', 'visits', 'lastVisit', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'phone', 'visits', 'lastVisit', 'updatedAt']) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 30 &&
+        data.visits is number && data.visits >= 0 && data.visits <= 100000 &&
+        data.lastVisit is string && data.lastVisit.size() <= 20 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidAppointment(data, docId) {
+      return data.keys().hasAll([
+          'id', 'clientId', 'clientName', 'clientPhone', 'serviceId', 'serviceName',
+          'price', 'barberId', 'barberName', 'date', 'time', 'status', 'payment', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'clientId', 'clientName', 'clientPhone', 'serviceId', 'serviceName',
+          'price', 'barberId', 'barberName', 'date', 'time', 'notes', 'status',
+          'payment', 'bankAccountId', 'bankAccountName', 'updatedAt'
+        ]) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        isValidId(data.clientId) &&
+        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120 &&
+        data.clientPhone is string && data.clientPhone.size() >= 1 && data.clientPhone.size() <= 30 &&
+        isValidId(data.serviceId) &&
+        data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 120 &&
+        data.price is number && data.price >= 0 && data.price <= 100000 &&
+        isValidId(data.barberId) &&
+        data.barberName is string && data.barberName.size() >= 1 && data.barberName.size() <= 120 &&
+        isValidDateStr(data.date) &&
+        isValidTimeStr(data.time) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.status in ['Confirmado', 'Em Atendimento', 'Concluído', 'Cancelado'] &&
+        isValidPayment(data.payment) &&
+        (!('bankAccountId' in data) || isValidId(data.bankAccountId)) &&
+        (!('bankAccountName' in data) || (data.bankAccountName is string && data.bankAccountName.size() <= 120)) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidBankAccount(data, docId) {
+      return data.keys().hasAll(['id', 'name', 'type', 'balance', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'type', 'balance', 'updatedAt']) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.type in ['Conta Corrente', 'Dinheiro / Caixa'] &&
+        data.balance is number && data.balance >= -10000000 && data.balance <= 100000000 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidExpense(data, docId) {
+      return data.keys().hasAll(['id', 'description', 'category', 'amount', 'dueDate', 'status', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'description', 'category', 'amount', 'dueDate', 'status',
+          'paidDate', 'bankAccountId', 'bankAccountName', 'notes', 'updatedAt'
+        ]) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 200 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 100 &&
+        data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
+        isValidDateStr(data.dueDate) &&
+        data.status in ['Pendente', 'Pago'] &&
+        (!('paidDate' in data) || isValidDateStr(data.paidDate)) &&
+        (!('bankAccountId' in data) || isValidId(data.bankAccountId)) &&
+        (!('bankAccountName' in data) || (data.bankAccountName is string && data.bankAccountName.size() <= 120)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidFinancialEntry(data, docId) {
+      return data.keys().hasAll([
+          'id', 'type', 'description', 'category', 'amount', 'date',
+          'payment', 'bankAccountId', 'bankAccountName', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'type', 'description', 'category', 'amount', 'date',
+          'payment', 'bankAccountId', 'bankAccountName', 'notes', 'updatedAt'
+        ]) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        data.type in ['Entrada', 'Saída'] &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 200 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 100 &&
+        data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
+        isValidDateStr(data.date) &&
+        isValidPayment(data.payment) &&
+        isValidId(data.bankAccountId) &&
+        data.bankAccountName is string && data.bankAccountName.size() >= 1 && data.bankAccountName.size() <= 120 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.updatedAt == request.time;
+    }
+
+    // --- Collection Rules ---
+
+    match /shop_public/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(docId) && isValidShopPublic(incoming());
+      allow update: if isAdmin() && isValidId(docId) && isValidShopPublic(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'slogan', 'phone', 'logo', 'cep', 'street', 'number',
+          'neighborhood', 'city', 'state', 'mapsUrl', 'hours', 'initialized', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /shop_private/{docId} {
+      allow get: if isAdmin() && isValidId(docId);
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(docId) && isValidShopPrivate(incoming());
+      allow update: if isAdmin() && isValidId(docId) && isValidShopPrivate(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'adminUser', 'adminPass', 'expenseCategories', 'incomeCategories', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(uid) && isValidAdminUser(incoming());
+      allow update: if isAdmin() && isValidId(uid) && isValidAdminUser(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /services/{serviceId} {
+      allow get: if isValidId(serviceId);
+      allow list: if isAdmin() || existing().price >= 0;
+      allow create: if isAdmin() && isValidId(serviceId) && isValidService(incoming(), serviceId);
+      allow update: if isAdmin() && isValidId(serviceId) && isValidService(incoming(), serviceId) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'price', 'duration', 'desc', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(serviceId);
+    }
+
+    match /barbers/{barberId} {
+      allow get: if isValidId(barberId);
+      allow list: if isAdmin() || existing().active == true;
+      allow create: if isAdmin() && isValidId(barberId) && isValidBarber(incoming(), barberId);
+      allow update: if isAdmin() && isValidId(barberId) && isValidBarber(incoming(), barberId) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'commission', 'active', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(barberId);
+    }
+
+    match /busy_slots/{slotId} {
+      allow get: if isValidId(slotId);
+      allow list: if existing().status in ['Confirmado', 'Em Atendimento', 'Concluído'];
+      allow create: if isValidId(slotId) &&
+        isValidBusySlot(incoming()) &&
+        slotId == incoming().barberId + '_' + incoming().date + '_' + incoming().time[0:2] + '-' + incoming().time[3:5] &&
+        exists(/databases/$(database)/documents/barbers/$(incoming().barberId)) &&
+        (isAdmin() || (incoming().status == 'Confirmado' && !exists(/databases/$(database)/documents/busy_slots/$(slotId))));
+      allow update: if isAdmin() && isValidId(slotId) && isValidBusySlot(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['barberId', 'date', 'time', 'status']);
+      allow delete: if isAdmin() && isValidId(slotId);
+    }
+
+    match /public_bookings/{bookingId} {
+      allow get: if isAdmin() && isValidId(bookingId);
+      allow list: if isAdmin();
+      allow create: if isValidId(bookingId) &&
+        isValidPublicBooking(incoming(), bookingId) &&
+        exists(/databases/$(database)/documents/services/$(incoming().serviceId)) &&
+        exists(/databases/$(database)/documents/barbers/$(incoming().barberId));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(bookingId);
+    }
+
+    match /clients/{clientId} {
+      allow get: if isAdmin() && isValidId(clientId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(clientId) && isValidClient(incoming(), clientId);
+      allow update: if isAdmin() && isValidId(clientId) && isValidClient(incoming(), clientId) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'visits', 'lastVisit', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(clientId);
+    }
+
+    match /appointments/{apptId} {
+      allow get: if isAdmin() && isValidId(apptId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(apptId) && isValidAppointment(incoming(), apptId);
+      allow update: if isAdmin() && isValidId(apptId) && isValidAppointment(incoming(), apptId) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'clientId', 'clientName', 'clientPhone', 'serviceId', 'serviceName', 'price',
+          'barberId', 'barberName', 'date', 'time', 'notes', 'status',
+          'payment', 'bankAccountId', 'bankAccountName', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(apptId);
+    }
+
+    match /bank_accounts/{accountId} {
+      allow get: if isAdmin() && isValidId(accountId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(accountId) && isValidBankAccount(incoming(), accountId);
+      allow update: if isAdmin() && isValidId(accountId) && isValidBankAccount(incoming(), accountId) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'balance', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(accountId);
+    }
+
+    match /expenses/{expenseId} {
+      allow get: if isAdmin() && isValidId(expenseId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(expenseId) && isValidExpense(incoming(), expenseId);
+      allow update: if isAdmin() && isValidId(expenseId) && isValidExpense(incoming(), expenseId) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'description', 'category', 'amount', 'dueDate', 'status',
+          'paidDate', 'bankAccountId', 'bankAccountName', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(expenseId);
+    }
+
+    match /financial_entries/{entryId} {
+      allow get: if isAdmin() && isValidId(entryId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(entryId) && isValidFinancialEntry(incoming(), entryId);
+      allow update: if isAdmin() && isValidId(entryId) && isValidFinancialEntry(incoming(), entryId) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'type', 'description', 'category', 'amount', 'date',
+          'payment', 'bankAccountId', 'bankAccountName', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+  }
+}

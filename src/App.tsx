@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { serverTimestamp } from 'firebase/firestore';
 import {
   AppState,
   AppointmentItem,
@@ -23,6 +25,35 @@ import {
   safeStorage,
   STORAGE_KEY,
 } from './data/defaultState';
+import {
+  auth,
+  checkIsFirebaseAdmin,
+  getSlotDocId,
+  signInWithGoogleAdmin,
+  signOutFirebase,
+} from './firebase';
+import {
+  BusySlotItem,
+  checkCloudInitialized,
+  commitOperationsInBatches,
+  deleteSingleDoc,
+  PublicBookingDoc,
+  seedCloudFromState,
+  serializeAppointment,
+  serializeBankAccount,
+  serializeBarber,
+  serializeClient,
+  serializeExpense,
+  serializeFinancialEntry,
+  serializeService,
+  serializeShopPrivate,
+  serializeShopPublic,
+  submitPublicBookingToCloud,
+  subscribeAdminCloudData,
+  subscribePublicCloudData,
+  syncBusySlot,
+  writeSingleDoc,
+} from './services/firestoreSync';
 import { ToastContainer } from './components/ToastContainer';
 import { ClientPortal } from './components/ClientPortal';
 import { LoginModal } from './components/LoginModal';
@@ -30,12 +61,28 @@ import { AdminPanel } from './components/AdminPanel';
 
 export default function App() {
   const [state, setState] = useState<AppState>(() => loadAppState());
+  const stateRef = useRef<AppState>(state);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(
     () => safeSession.get(AUTH_KEY) === 'true' || safeStorage.get(AUTH_KEY) === 'true'
   );
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [isCloudAdmin, setIsCloudAdmin] = useState<boolean>(false);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [cloudInitialized, setCloudInitialized] = useState<boolean>(false);
+  const cloudInitializedRef = useRef<boolean>(false);
+  useEffect(() => {
+    cloudInitializedRef.current = cloudInitialized;
+  }, [cloudInitialized]);
+
+  const [busySlots, setBusySlots] = useState<BusySlotItem[]>([]);
   const [viewMode, setViewMode] = useState<'client' | 'admin'>('client');
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const processingBookingIdsRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
     const id = 't_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
@@ -48,6 +95,7 @@ export default function App() {
   const updateState = useCallback((updater: (prev: AppState) => AppState) => {
     setState((prev) => {
       const next = updater(prev);
+      stateRef.current = next;
       safeStorage.set(STORAGE_KEY, JSON.stringify(next));
       return next;
     });
@@ -57,11 +105,280 @@ export default function App() {
     document.title = `${state.settings.name} — Agendamento & Gestão`;
   }, [state.settings.name]);
 
+  // Listen to Firebase Auth session
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (user) {
+        try {
+          const allowed = await checkIsFirebaseAdmin(user);
+          setIsCloudAdmin(allowed);
+          if (allowed) {
+            setIsAuthenticated(true);
+            safeSession.set(AUTH_KEY, 'true');
+          }
+        } catch {
+          setIsCloudAdmin(false);
+        }
+      } else {
+        setIsCloudAdmin(false);
+      }
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Public cloud listeners (shop info, services, active barbers for clients, busy slots)
+  useEffect(() => {
+    if (!authReady) return;
+    const unsub = subscribePublicCloudData({
+      onShopPublic: (publicData, initialized) => {
+        setCloudInitialized(initialized);
+        cloudInitializedRef.current = initialized;
+        if (initialized && publicData) {
+          updateState((prev) => ({
+            ...prev,
+            settings: {
+              ...prev.settings,
+              ...publicData,
+            },
+          }));
+        }
+      },
+      onServices: (services) => {
+        if (cloudInitializedRef.current || services.length > 0) {
+          updateState((prev) => ({ ...prev, services }));
+        }
+      },
+      onBarbers: (activeBarbers) => {
+        if (!isCloudAdmin && (cloudInitializedRef.current || activeBarbers.length > 0)) {
+          updateState((prev) => ({ ...prev, barbers: activeBarbers }));
+        }
+      },
+      onBusySlots: (slots) => {
+        setBusySlots(slots);
+      },
+    });
+    return unsub;
+  }, [authReady, isCloudAdmin, updateState]);
+
+  // Admin cloud bootstrap + full real-time sync
+  useEffect(() => {
+    if (!authReady || !isCloudAdmin) return;
+    let cancelled = false;
+    let unsubAdmin: (() => void) | undefined;
+
+    const startAdminSync = async () => {
+      try {
+        const initialized = await checkCloudInitialized();
+        if (cancelled) return;
+        if (!initialized) {
+          await seedCloudFromState(stateRef.current);
+          if (cancelled) return;
+          setCloudInitialized(true);
+          cloudInitializedRef.current = true;
+          showToast('Dados sincronizados com a nuvem pela primeira vez!');
+        }
+      } catch (err) {
+        console.error('Erro ao inicializar nuvem:', err);
+      }
+
+      if (cancelled) return;
+
+      unsubAdmin = subscribeAdminCloudData({
+        onShopPrivate: (priv) => {
+          updateState((prev) => ({
+            ...prev,
+            settings: {
+              ...prev.settings,
+              adminUser: priv.adminUser || prev.settings.adminUser,
+              adminPass: priv.adminPass || prev.settings.adminPass,
+            },
+            expenseCategories:
+              priv.expenseCategories.length > 0
+                ? priv.expenseCategories
+                : prev.expenseCategories,
+            incomeCategories:
+              priv.incomeCategories.length > 0
+                ? priv.incomeCategories
+                : prev.incomeCategories,
+          }));
+        },
+        onAllBarbers: (barbers) => {
+          if (cloudInitializedRef.current || barbers.length > 0) {
+            updateState((prev) => ({ ...prev, barbers }));
+          }
+        },
+        onClients: (clients) => {
+          if (cloudInitializedRef.current || clients.length > 0) {
+            updateState((prev) => ({ ...prev, clients }));
+          }
+        },
+        onAppointments: (appointments) => {
+          if (cloudInitializedRef.current || appointments.length > 0) {
+            updateState((prev) => ({ ...prev, appointments }));
+          }
+        },
+        onBankAccounts: (bankAccounts) => {
+          if (cloudInitializedRef.current || bankAccounts.length > 0) {
+            updateState((prev) => ({ ...prev, bankAccounts }));
+          }
+        },
+        onExpenses: (expenses) => {
+          if (cloudInitializedRef.current || expenses.length > 0) {
+            updateState((prev) => ({ ...prev, expenses }));
+          }
+        },
+        onFinancialEntries: (financialEntries) => {
+          if (cloudInitializedRef.current || financialEntries.length > 0) {
+            updateState((prev) => ({ ...prev, financialEntries }));
+          }
+        },
+        onPublicBookings: (bookings: PublicBookingDoc[]) => {
+          const pending = bookings.filter(
+            (b) => !processingBookingIdsRef.current.has(b.id)
+          );
+          if (pending.length === 0) return;
+
+          const ops: Parameters<typeof commitOperationsInBatches>[0] = [];
+          const workingClients = [...stateRef.current.clients];
+
+          pending.forEach((b) => {
+            processingBookingIdsRef.current.add(b.id);
+            const cleanPhone = b.clientPhone.replace(/\D/g, '');
+            const existingIdx = workingClients.findIndex(
+              (c) => c.phone.replace(/\D/g, '') === cleanPhone
+            );
+            let clientObj: ClientItem;
+            if (existingIdx >= 0) {
+              clientObj = {
+                ...workingClients[existingIdx],
+                name: b.clientName,
+                visits: workingClients[existingIdx].visits + 1,
+                lastVisit: b.date,
+              };
+              workingClients[existingIdx] = clientObj;
+            } else {
+              clientObj = {
+                id: 'c_' + b.id,
+                name: b.clientName,
+                phone: b.clientPhone,
+                visits: 1,
+                lastVisit: b.date,
+              };
+              workingClients.push(clientObj);
+            }
+
+            const apptObj: AppointmentItem = {
+              id: b.id,
+              clientId: clientObj.id,
+              clientName: b.clientName,
+              clientPhone: b.clientPhone,
+              serviceId: b.serviceId,
+              serviceName: b.serviceName,
+              price: b.price,
+              barberId: b.barberId,
+              barberName: b.barberName,
+              date: b.date,
+              time: b.time,
+              notes: b.notes,
+              status: 'Confirmado',
+              payment: 'PIX',
+            };
+
+            ops.push({
+              type: 'set',
+              path: `clients/${clientObj.id}`,
+              data: serializeClient(clientObj),
+            });
+            ops.push({
+              type: 'set',
+              path: `appointments/${apptObj.id}`,
+              data: serializeAppointment(apptObj),
+            });
+            ops.push({
+              type: 'delete',
+              path: `public_bookings/${b.id}`,
+            });
+          });
+
+          void commitOperationsInBatches(ops)
+            .then(() => {
+              if (pending.length === 1) {
+                showToast(`Novo agendamento online de ${pending[0].clientName}!`);
+              } else {
+                showToast(`${pending.length} novos agendamentos online sincronizados!`);
+              }
+            })
+            .catch((err) => {
+              pending.forEach((b) => processingBookingIdsRef.current.delete(b.id));
+              console.error('Erro ao processar agendamentos online:', err);
+            });
+        },
+      });
+    };
+
+    void startAdminSync();
+
+    return () => {
+      cancelled = true;
+      if (unsubAdmin) unsubAdmin();
+    };
+  }, [authReady, isCloudAdmin, showToast, updateState]);
+
   const handleRequestBarberArea = () => {
     if (isAuthenticated) {
       setViewMode('admin');
     } else {
       setLoginModalOpen(true);
+    }
+  };
+
+  const handleGoogleLogin = async (): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const user = await signInWithGoogleAdmin();
+      const allowed = await checkIsFirebaseAdmin(user);
+      if (!allowed) {
+        await signOutFirebase();
+        return {
+          ok: false,
+          error: `A conta ${user.email || ''} não tem permissão de administração nesta barbearia.`,
+        };
+      }
+      setFirebaseUser(user);
+      setIsCloudAdmin(true);
+      setIsAuthenticated(true);
+      safeSession.set(AUTH_KEY, 'true');
+      safeStorage.set(AUTH_KEY, 'true');
+      setLoginModalOpen(false);
+      setViewMode('admin');
+      showToast('Conectado à nuvem! Sincronização automática ativada.');
+      return { ok: true };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Erro ao conectar com Google.';
+      if (msg.includes('popup-closed-by-user')) {
+        return { ok: false, error: 'Login cancelado.' };
+      }
+      return { ok: false, error: 'Não foi possível autenticar com o Google. Tente novamente.' };
+    }
+  };
+
+  const handleConnectGoogleCloud = async () => {
+    const res = await handleGoogleLogin();
+    if (!res.ok && res.error) {
+      showToast(res.error, 'error');
+    }
+  };
+
+  const handleForcePushLocalToCloud = async () => {
+    if (!isCloudAdmin) return;
+    try {
+      await seedCloudFromState(stateRef.current);
+      setCloudInitialized(true);
+      cloudInitializedRef.current = true;
+      showToast('Todos os dados deste dispositivo foram enviados para a nuvem!');
+    } catch {
+      showToast('Falha ao enviar dados para a nuvem.', 'error');
     }
   };
 
@@ -78,9 +395,13 @@ export default function App() {
 
   const handleLogout = () => {
     setIsAuthenticated(false);
+    setIsCloudAdmin(false);
     safeSession.remove(AUTH_KEY);
     safeStorage.remove(AUTH_KEY);
     setViewMode('client');
+    if (firebaseUser) {
+      void signOutFirebase();
+    }
     showToast('Sessão encerrada com segurança.');
   };
 
@@ -94,13 +415,14 @@ export default function App() {
     time: string;
   }): AppointmentItem => {
     const cleanTargetPhone = params.clientPhone.replace(/\D/g, '');
-    const existingClient = state.clients.find(
+    const existingClient = stateRef.current.clients.find(
       (c) => c.phone.replace(/\D/g, '') === cleanTargetPhone
     );
     const clientId = existingClient ? existingClient.id : 'c' + Date.now();
+    const apptId = 'a' + Date.now() + '_' + Math.random().toString(36).slice(2, 5);
 
     const newAppt: AppointmentItem = {
-      id: 'a' + Date.now(),
+      id: apptId,
       clientId,
       clientName: params.clientName,
       clientPhone: params.clientPhone,
@@ -116,83 +438,143 @@ export default function App() {
       payment: 'PIX',
     };
 
+    const nextClientObj: ClientItem = existingClient
+      ? {
+          ...existingClient,
+          name: params.clientName,
+          visits: existingClient.visits + 1,
+          lastVisit: params.date,
+        }
+      : {
+          id: clientId,
+          name: params.clientName,
+          phone: params.clientPhone,
+          visits: 1,
+          lastVisit: params.date,
+        };
+
     updateState((prev) => {
       const idx = prev.clients.findIndex(
         (c) => c.phone.replace(/\D/g, '') === cleanTargetPhone
       );
-      let nextClients: ClientItem[];
-      if (idx >= 0) {
-        nextClients = prev.clients.map((c, i) =>
-          i === idx
-            ? {
-                ...c,
-                name: params.clientName,
-                visits: c.visits + 1,
-                lastVisit: params.date,
-              }
-            : c
-        );
-      } else {
-        nextClients = [
-          ...prev.clients,
-          {
-            id: clientId,
-            name: params.clientName,
-            phone: params.clientPhone,
-            visits: 1,
-            lastVisit: params.date,
-          },
-        ];
-      }
+      const nextClients =
+        idx >= 0
+          ? prev.clients.map((c, i) => (i === idx ? nextClientObj : c))
+          : [...prev.clients, nextClientObj];
+
       return {
         ...prev,
         clients: nextClients,
-        appointments: [
-          ...prev.appointments,
-          { ...newAppt, clientId: nextClients[idx >= 0 ? idx : nextClients.length - 1].id },
-        ],
+        appointments: [...prev.appointments, newAppt],
       };
     });
+
+    if (isCloudAdmin) {
+      const slotId = getSlotDocId(params.barber.id, params.date, params.time);
+      void commitOperationsInBatches([
+        {
+          type: 'set',
+          path: `clients/${nextClientObj.id}`,
+          data: serializeClient(nextClientObj),
+        },
+        {
+          type: 'set',
+          path: `appointments/${newAppt.id}`,
+          data: serializeAppointment(newAppt),
+        },
+        {
+          type: 'set',
+          path: `busy_slots/${slotId}`,
+          data: {
+            barberId: params.barber.id,
+            date: params.date,
+            time: params.time,
+            status: 'Confirmado',
+            createdAt: serverTimestamp(),
+          },
+        },
+      ]);
+    } else if (cloudInitializedRef.current) {
+      void submitPublicBookingToCloud({
+        bookingId: apptId,
+        clientName: params.clientName,
+        clientPhone: params.clientPhone,
+        notes: params.notes,
+        service: params.service,
+        barber: params.barber,
+        date: params.date,
+        time: params.time,
+      }).catch(() => {
+        showToast(
+          'Esse horário acabou de ser reservado por outro cliente. Escolha outro horário.',
+          'error'
+        );
+      });
+    }
 
     showToast('Agendamento realizado com sucesso!');
     return newAppt;
   };
 
   const handleUpdateApptStatus = (id: string, status: AppointmentStatus) => {
-    const target = state.appointments.find((a) => a.id === id);
-    updateState((prev) => {
-      const existing = prev.appointments.find((a) => a.id === id);
-      const shouldRevert =
-        existing &&
-        existing.status === 'Concluído' &&
-        status !== 'Concluído' &&
-        Boolean(existing.bankAccountId);
+    const current = stateRef.current;
+    const existing = current.appointments.find((a) => a.id === id);
+    if (!existing) return;
 
-      return {
-        ...prev,
-        appointments: prev.appointments.map((a) =>
-          a.id === id
-            ? {
-                ...a,
-                status,
-                bankAccountId: shouldRevert ? undefined : a.bankAccountId,
-                bankAccountName: shouldRevert ? undefined : a.bankAccountName,
-              }
-            : a
-        ),
-        bankAccounts: shouldRevert && existing?.bankAccountId
-          ? prev.bankAccounts.map((b) =>
-              b.id === existing.bankAccountId
-                ? { ...b, balance: roundCurrency(Number(b.balance) - Number(existing.price)) }
-                : b
-            )
-          : prev.bankAccounts,
-      };
-    });
-    if (target?.status === 'Concluído' && status !== 'Concluído' && target.bankAccountId) {
+    const shouldRevert =
+      existing.status === 'Concluído' &&
+      status !== 'Concluído' &&
+      Boolean(existing.bankAccountId);
+
+    const updatedAppt: AppointmentItem = {
+      ...existing,
+      status,
+      bankAccountId: shouldRevert ? undefined : existing.bankAccountId,
+      bankAccountName: shouldRevert ? undefined : existing.bankAccountName,
+    };
+
+    const updatedBank =
+      shouldRevert && existing.bankAccountId
+        ? current.bankAccounts.find((b) => b.id === existing.bankAccountId)
+        : undefined;
+    const nextBank = updatedBank
+      ? {
+          ...updatedBank,
+          balance: roundCurrency(Number(updatedBank.balance) - Number(existing.price)),
+        }
+      : undefined;
+
+    updateState((prev) => ({
+      ...prev,
+      appointments: prev.appointments.map((a) => (a.id === id ? updatedAppt : a)),
+      bankAccounts: nextBank
+        ? prev.bankAccounts.map((b) => (b.id === nextBank.id ? nextBank : b))
+        : prev.bankAccounts,
+    }));
+
+    if (isCloudAdmin) {
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
+        {
+          type: 'set',
+          path: `appointments/${updatedAppt.id}`,
+          data: serializeAppointment(updatedAppt),
+        },
+      ];
+      if (nextBank) {
+        ops.push({
+          type: 'set',
+          path: `bank_accounts/${nextBank.id}`,
+          data: serializeBankAccount(nextBank),
+        });
+      }
+      void commitOperationsInBatches(ops);
+      void syncBusySlot(updatedAppt.barberId, updatedAppt.date, updatedAppt.time, status);
+    }
+
+    if (shouldRevert) {
       showToast(
-        `Status atualizado para ${status} e ${formatBRL(target.price)} estornado de ${
-          target.bankAccountName || 'conta'
+        `Status atualizado para ${status} e ${formatBRL(existing.price)} estornado de ${
+          existing.bankAccountName || 'conta'
         }.`
       );
     } else {
@@ -201,33 +583,54 @@ export default function App() {
   };
 
   const handleRevertAppointment = (appointmentId: string) => {
-    const appt = state.appointments.find((a) => a.id === appointmentId);
+    const current = stateRef.current;
+    const appt = current.appointments.find((a) => a.id === appointmentId);
     if (!appt || appt.status !== 'Concluído') return;
 
     const acc = appt.bankAccountId
-      ? state.bankAccounts.find((b) => b.id === appt.bankAccountId)
+      ? current.bankAccounts.find((b) => b.id === appt.bankAccountId)
+      : undefined;
+
+    const updatedAppt: AppointmentItem = {
+      ...appt,
+      status: 'Confirmado',
+      bankAccountId: undefined,
+      bankAccountName: undefined,
+    };
+
+    const nextBank = acc
+      ? {
+          ...acc,
+          balance: roundCurrency(Number(acc.balance) - Number(appt.price)),
+        }
       : undefined;
 
     updateState((prev) => ({
       ...prev,
-      appointments: prev.appointments.map((a) =>
-        a.id === appointmentId
-          ? {
-              ...a,
-              status: 'Confirmado',
-              bankAccountId: undefined,
-              bankAccountName: undefined,
-            }
-          : a
-      ),
-      bankAccounts: appt.bankAccountId
-        ? prev.bankAccounts.map((b) =>
-            b.id === appt.bankAccountId
-              ? { ...b, balance: roundCurrency(Number(b.balance) - Number(appt.price)) }
-              : b
-          )
+      appointments: prev.appointments.map((a) => (a.id === appointmentId ? updatedAppt : a)),
+      bankAccounts: nextBank
+        ? prev.bankAccounts.map((b) => (b.id === nextBank.id ? nextBank : b))
         : prev.bankAccounts,
     }));
+
+    if (isCloudAdmin) {
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
+        {
+          type: 'set',
+          path: `appointments/${updatedAppt.id}`,
+          data: serializeAppointment(updatedAppt),
+        },
+      ];
+      if (nextBank) {
+        ops.push({
+          type: 'set',
+          path: `bank_accounts/${nextBank.id}`,
+          data: serializeBankAccount(nextBank),
+        });
+      }
+      void commitOperationsInBatches(ops);
+      void syncBusySlot(updatedAppt.barberId, updatedAppt.date, updatedAppt.time, 'Confirmado');
+    }
 
     if (acc) {
       showToast(
@@ -243,9 +646,23 @@ export default function App() {
     payment: PaymentMethod,
     bankAccountId: string
   ) => {
-    const appt = state.appointments.find((a) => a.id === appointmentId);
-    const acc = state.bankAccounts.find((b) => b.id === bankAccountId);
+    const current = stateRef.current;
+    const appt = current.appointments.find((a) => a.id === appointmentId);
+    const acc = current.bankAccounts.find((b) => b.id === bankAccountId);
     if (!appt || !acc || appt.status === 'Concluído') return;
+
+    const updatedAppt: AppointmentItem = {
+      ...appt,
+      status: 'Concluído',
+      payment,
+      bankAccountId: acc.id,
+      bankAccountName: acc.name,
+    };
+
+    const nextBank: BankAccountItem = {
+      ...acc,
+      balance: roundCurrency(Number(acc.balance) + Number(appt.price)),
+    };
 
     updateState((prev) => {
       const targetAppt = prev.appointments.find((a) => a.id === appointmentId);
@@ -253,23 +670,29 @@ export default function App() {
       return {
         ...prev,
         appointments: prev.appointments.map((a) =>
-          a.id === appointmentId
-            ? {
-                ...a,
-                status: 'Concluído',
-                payment,
-                bankAccountId: acc.id,
-                bankAccountName: acc.name,
-              }
-            : a
+          a.id === appointmentId ? updatedAppt : a
         ),
         bankAccounts: prev.bankAccounts.map((b) =>
-          b.id === acc.id
-            ? { ...b, balance: roundCurrency(Number(b.balance) + Number(targetAppt.price)) }
-            : b
+          b.id === acc.id ? nextBank : b
         ),
       };
     });
+
+    if (isCloudAdmin) {
+      void commitOperationsInBatches([
+        {
+          type: 'set',
+          path: `appointments/${updatedAppt.id}`,
+          data: serializeAppointment(updatedAppt),
+        },
+        {
+          type: 'set',
+          path: `bank_accounts/${nextBank.id}`,
+          data: serializeBankAccount(nextBank),
+        },
+      ]);
+      void syncBusySlot(updatedAppt.barberId, updatedAppt.date, updatedAppt.time, 'Concluído');
+    }
 
     showToast(
       `Atendimento concluído! ${formatBRL(appt.price)} (${payment}) creditado em ${acc.name}.`
@@ -285,43 +708,51 @@ export default function App() {
     time: string;
     payment: PaymentMethod;
   }) => {
+    const current = stateRef.current;
     const cleanTargetPhone = data.clientPhone.replace(/\D/g, '');
+    const existingClient = current.clients.find(
+      (c) => c.phone.replace(/\D/g, '') === cleanTargetPhone
+    );
+    const clientId = existingClient ? existingClient.id : 'c' + Date.now();
+
+    const nextClient: ClientItem = existingClient
+      ? {
+          ...existingClient,
+          visits: existingClient.visits + 1,
+          lastVisit: data.date,
+        }
+      : {
+          id: clientId,
+          name: data.clientName,
+          phone: data.clientPhone,
+          visits: 1,
+          lastVisit: data.date,
+        };
+
+    const newAppt: AppointmentItem = {
+      id: 'a' + Date.now(),
+      clientId,
+      clientName: data.clientName,
+      clientPhone: data.clientPhone,
+      serviceId: data.service.id,
+      serviceName: data.service.name,
+      price: data.service.price,
+      barberId: data.barber.id,
+      barberName: data.barber.name,
+      date: data.date,
+      time: data.time,
+      status: 'Confirmado',
+      payment: data.payment,
+    };
+
     updateState((prev) => {
       const idx = prev.clients.findIndex(
         (c) => c.phone.replace(/\D/g, '') === cleanTargetPhone
       );
-      const clientId = idx >= 0 ? prev.clients[idx].id : 'c' + Date.now();
       const nextClients =
         idx >= 0
-          ? prev.clients.map((c, i) =>
-              i === idx ? { ...c, visits: c.visits + 1, lastVisit: data.date } : c
-            )
-          : [
-              ...prev.clients,
-              {
-                id: clientId,
-                name: data.clientName,
-                phone: data.clientPhone,
-                visits: 1,
-                lastVisit: data.date,
-              },
-            ];
-
-      const newAppt: AppointmentItem = {
-        id: 'a' + Date.now(),
-        clientId,
-        clientName: data.clientName,
-        clientPhone: data.clientPhone,
-        serviceId: data.service.id,
-        serviceName: data.service.name,
-        price: data.service.price,
-        barberId: data.barber.id,
-        barberName: data.barber.name,
-        date: data.date,
-        time: data.time,
-        status: 'Confirmado',
-        payment: data.payment,
-      };
+          ? prev.clients.map((c, i) => (i === idx ? nextClient : c))
+          : [...prev.clients, nextClient];
 
       return {
         ...prev,
@@ -329,6 +760,23 @@ export default function App() {
         appointments: [...prev.appointments, newAppt],
       };
     });
+
+    if (isCloudAdmin) {
+      void commitOperationsInBatches([
+        {
+          type: 'set',
+          path: `clients/${nextClient.id}`,
+          data: serializeClient(nextClient),
+        },
+        {
+          type: 'set',
+          path: `appointments/${newAppt.id}`,
+          data: serializeAppointment(newAppt),
+        },
+      ]);
+      void syncBusySlot(newAppt.barberId, newAppt.date, newAppt.time, 'Confirmado');
+    }
+
     showToast('Encaixe agendado!');
   };
 
@@ -339,6 +787,11 @@ export default function App() {
         ? prev.services.map((s) => (s.id === service.id ? service : s))
         : [...prev.services, service],
     }));
+
+    if (isCloudAdmin) {
+      void writeSingleDoc(`services/${service.id}`, serializeService(service));
+    }
+
     showToast('Serviço salvo!');
   };
 
@@ -347,14 +800,27 @@ export default function App() {
       ...prev,
       services: prev.services.filter((s) => s.id !== id),
     }));
+
+    if (isCloudAdmin) {
+      void deleteSingleDoc(`services/${id}`);
+    }
+
     showToast('Serviço removido.');
   };
 
   const handleToggleBarberActive = (id: string) => {
+    const existing = stateRef.current.barbers.find((b) => b.id === id);
+    if (!existing) return;
+    const updated = { ...existing, active: !existing.active };
+
     updateState((prev) => ({
       ...prev,
-      barbers: prev.barbers.map((b) => (b.id === id ? { ...b, active: !b.active } : b)),
+      barbers: prev.barbers.map((b) => (b.id === id ? updated : b)),
     }));
+
+    if (isCloudAdmin) {
+      void writeSingleDoc(`barbers/${updated.id}`, serializeBarber(updated));
+    }
   };
 
   const handleSaveBarber = (data: {
@@ -363,52 +829,84 @@ export default function App() {
     role: string;
     commission: number;
   }) => {
+    const existing = data.id
+      ? stateRef.current.barbers.find((b) => b.id === data.id)
+      : undefined;
+    const barberObj: BarberItem = existing
+      ? { ...existing, name: data.name, role: data.role, commission: data.commission }
+      : {
+          id: 'b' + Date.now(),
+          name: data.name,
+          role: data.role,
+          commission: data.commission,
+          active: true,
+        };
+
     updateState((prev) => ({
       ...prev,
       barbers: data.id
-        ? prev.barbers.map((b) =>
-            b.id === data.id
-              ? { ...b, name: data.name, role: data.role, commission: data.commission }
-              : b
-          )
-        : [
-            ...prev.barbers,
-            {
-              id: 'b' + Date.now(),
-              name: data.name,
-              role: data.role,
-              commission: data.commission,
-              active: true,
-            },
-          ],
+        ? prev.barbers.map((b) => (b.id === data.id ? barberObj : b))
+        : [...prev.barbers, barberObj],
     }));
+
+    if (isCloudAdmin) {
+      void writeSingleDoc(`barbers/${barberObj.id}`, serializeBarber(barberObj));
+    }
+
     showToast('Profissional salvo com sucesso!');
   };
 
   const handleConfirmDeleteBarber = (barberId: string, reassignAction: string) => {
-    updateState((prev) => {
-      const targetBarber =
-        reassignAction && reassignAction !== 'cancel'
-          ? prev.barbers.find((b) => b.id === reassignAction)
-          : null;
+    const current = stateRef.current;
+    const targetBarber =
+      reassignAction && reassignAction !== 'cancel'
+        ? current.barbers.find((b) => b.id === reassignAction)
+        : null;
 
-      const nextAppointments = prev.appointments.map((a) => {
-        if (a.barberId !== barberId) return a;
-        if (a.status === 'Confirmado' || a.status === 'Em Atendimento') {
-          if (targetBarber) {
-            return { ...a, barberId: targetBarber.id, barberName: targetBarber.name };
-          }
-          return { ...a, status: 'Cancelado' as AppointmentStatus };
+    const changedAppointments: AppointmentItem[] = [];
+    const cancelledSlots: AppointmentItem[] = [];
+
+    const nextAppointments = current.appointments.map((a) => {
+      if (a.barberId !== barberId) return a;
+      let updated: AppointmentItem;
+      if (a.status === 'Confirmado' || a.status === 'Em Atendimento') {
+        if (targetBarber) {
+          updated = { ...a, barberId: targetBarber.id, barberName: targetBarber.name };
+        } else {
+          updated = { ...a, status: 'Cancelado' as AppointmentStatus };
+          cancelledSlots.push(updated);
         }
-        return { ...a, barberName: 'Profissional Removido' };
-      });
-
-      return {
-        ...prev,
-        barbers: prev.barbers.filter((b) => b.id !== barberId),
-        appointments: nextAppointments,
-      };
+      } else {
+        updated = { ...a, barberName: 'Profissional Removido' };
+      }
+      changedAppointments.push(updated);
+      return updated;
     });
+
+    updateState((prev) => ({
+      ...prev,
+      barbers: prev.barbers.filter((b) => b.id !== barberId),
+      appointments: nextAppointments,
+    }));
+
+    if (isCloudAdmin) {
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
+        { type: 'delete', path: `barbers/${barberId}` },
+      ];
+      changedAppointments.forEach((a) => {
+        ops.push({
+          type: 'set',
+          path: `appointments/${a.id}`,
+          data: serializeAppointment(a),
+        });
+      });
+      cancelledSlots.forEach((a) => {
+        const slotId = getSlotDocId(barberId, a.date, a.time);
+        ops.push({ type: 'delete', path: `busy_slots/${slotId}` });
+      });
+      void commitOperationsInBatches(ops);
+    }
+
     showToast('Barbeiro removido da equipe.');
   };
 
@@ -416,51 +914,100 @@ export default function App() {
     clientId: string,
     mode: 'keep_finance' | 'purge_all'
   ) => {
-    updateState((prev) => {
-      let nextBankAccounts = prev.bankAccounts;
-      if (mode === 'purge_all') {
-        const revertByAccount: Record<string, number> = {};
-        prev.appointments.forEach((a) => {
-          if (a.clientId === clientId && a.status === 'Concluído' && a.bankAccountId) {
-            revertByAccount[a.bankAccountId] =
-              (revertByAccount[a.bankAccountId] || 0) + Number(a.price);
-          }
-        });
-        if (Object.keys(revertByAccount).length > 0) {
-          nextBankAccounts = prev.bankAccounts.map((b) =>
-            revertByAccount[b.id]
-              ? { ...b, balance: roundCurrency(Number(b.balance) - revertByAccount[b.id]) }
-              : b
-          );
+    const current = stateRef.current;
+    let nextBankAccounts = current.bankAccounts;
+    const updatedBankAccounts: BankAccountItem[] = [];
+
+    if (mode === 'purge_all') {
+      const revertByAccount: Record<string, number> = {};
+      current.appointments.forEach((a) => {
+        if (a.clientId === clientId && a.status === 'Concluído' && a.bankAccountId) {
+          revertByAccount[a.bankAccountId] =
+            (revertByAccount[a.bankAccountId] || 0) + Number(a.price);
         }
+      });
+      if (Object.keys(revertByAccount).length > 0) {
+        nextBankAccounts = current.bankAccounts.map((b) => {
+          if (!revertByAccount[b.id]) return b;
+          const updated = {
+            ...b,
+            balance: roundCurrency(Number(b.balance) - revertByAccount[b.id]),
+          };
+          updatedBankAccounts.push(updated);
+          return updated;
+        });
       }
+    }
 
-      const nextAppointments =
-        mode === 'purge_all'
-          ? prev.appointments.filter((a) => a.clientId !== clientId)
-          : prev.appointments.map((a) => {
-              if (a.clientId !== clientId) return a;
-              return {
-                ...a,
-                status:
-                  a.status === 'Confirmado' || a.status === 'Em Atendimento'
-                    ? ('Cancelado' as AppointmentStatus)
-                    : a.status,
-                clientName: 'Cliente Removido',
-              };
-            });
+    const deletedAppointments: AppointmentItem[] = [];
+    const updatedAppointments: AppointmentItem[] = [];
 
-      return {
-        ...prev,
-        clients: prev.clients.filter((c) => c.id !== clientId),
-        appointments: nextAppointments,
-        bankAccounts: nextBankAccounts,
-      };
-    });
+    const nextAppointments =
+      mode === 'purge_all'
+        ? current.appointments.filter((a) => {
+            if (a.clientId === clientId) {
+              deletedAppointments.push(a);
+              return false;
+            }
+            return true;
+          })
+        : current.appointments.map((a) => {
+            if (a.clientId !== clientId) return a;
+            const updated: AppointmentItem = {
+              ...a,
+              status:
+                a.status === 'Confirmado' || a.status === 'Em Atendimento'
+                  ? ('Cancelado' as AppointmentStatus)
+                  : a.status,
+              clientName: 'Cliente Removido',
+            };
+            updatedAppointments.push(updated);
+            return updated;
+          });
+
+    updateState((prev) => ({
+      ...prev,
+      clients: prev.clients.filter((c) => c.id !== clientId),
+      appointments: nextAppointments,
+      bankAccounts: nextBankAccounts,
+    }));
+
+    if (isCloudAdmin) {
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
+        { type: 'delete', path: `clients/${clientId}` },
+      ];
+      updatedBankAccounts.forEach((bk) => {
+        ops.push({
+          type: 'set',
+          path: `bank_accounts/${bk.id}`,
+          data: serializeBankAccount(bk),
+        });
+      });
+      deletedAppointments.forEach((a) => {
+        ops.push({ type: 'delete', path: `appointments/${a.id}` });
+        const slotId = getSlotDocId(a.barberId, a.date, a.time);
+        ops.push({ type: 'delete', path: `busy_slots/${slotId}` });
+      });
+      updatedAppointments.forEach((a) => {
+        ops.push({
+          type: 'set',
+          path: `appointments/${a.id}`,
+          data: serializeAppointment(a),
+        });
+        if (a.status === 'Cancelado') {
+          const slotId = getSlotDocId(a.barberId, a.date, a.time);
+          ops.push({ type: 'delete', path: `busy_slots/${slotId}` });
+        }
+      });
+      void commitOperationsInBatches(ops);
+    }
+
     showToast('Cliente excluído com sucesso.');
   };
 
   const handleSaveBankAccount = (account: BankAccountItem, isEdit: boolean) => {
+    const current = stateRef.current;
+
     updateState((prev) => ({
       ...prev,
       bankAccounts: isEdit
@@ -482,6 +1029,47 @@ export default function App() {
           )
         : prev.financialEntries,
     }));
+
+    if (isCloudAdmin) {
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
+        {
+          type: 'set',
+          path: `bank_accounts/${account.id}`,
+          data: serializeBankAccount(account),
+        },
+      ];
+      if (isEdit) {
+        current.appointments.forEach((a) => {
+          if (a.bankAccountId === account.id && a.bankAccountName !== account.name) {
+            ops.push({
+              type: 'set',
+              path: `appointments/${a.id}`,
+              data: serializeAppointment({ ...a, bankAccountName: account.name }),
+            });
+          }
+        });
+        current.expenses.forEach((e) => {
+          if (e.bankAccountId === account.id && e.bankAccountName !== account.name) {
+            ops.push({
+              type: 'set',
+              path: `expenses/${e.id}`,
+              data: serializeExpense({ ...e, bankAccountName: account.name }),
+            });
+          }
+        });
+        current.financialEntries.forEach((f) => {
+          if (f.bankAccountId === account.id && f.bankAccountName !== account.name) {
+            ops.push({
+              type: 'set',
+              path: `financial_entries/${f.id}`,
+              data: serializeFinancialEntry({ ...f, bankAccountName: account.name }),
+            });
+          }
+        });
+      }
+      void commitOperationsInBatches(ops);
+    }
+
     showToast(isEdit ? 'Conta bancária atualizada!' : 'Conta bancária cadastrada!');
   };
 
@@ -490,6 +1078,11 @@ export default function App() {
       ...prev,
       bankAccounts: prev.bankAccounts.filter((b) => b.id !== id),
     }));
+
+    if (isCloudAdmin) {
+      void deleteSingleDoc(`bank_accounts/${id}`);
+    }
+
     showToast('Conta bancária removida.');
   };
 
@@ -501,45 +1094,75 @@ export default function App() {
     const firstExpense = data.expenses[0];
     if (!firstExpense) return;
 
-    updateState((prev) => {
-      const accountDeltas: Record<string, number> = {};
+    const current = stateRef.current;
+    const accountDeltas: Record<string, number> = {};
 
-      if (data.isEdit) {
-        const existing = prev.expenses.find((e) => e.id === firstExpense.id);
-        if (existing && existing.status === 'Pago' && existing.bankAccountId) {
-          accountDeltas[existing.bankAccountId] =
-            (accountDeltas[existing.bankAccountId] || 0) + Number(existing.amount);
-        }
-        if (firstExpense.status === 'Pago' && firstExpense.bankAccountId) {
-          accountDeltas[firstExpense.bankAccountId] =
-            (accountDeltas[firstExpense.bankAccountId] || 0) - Number(firstExpense.amount);
-        }
-      } else if (data.deductAccountId) {
-        accountDeltas[data.deductAccountId] =
-          (accountDeltas[data.deductAccountId] || 0) - Number(firstExpense.amount);
+    if (data.isEdit) {
+      const existing = current.expenses.find((e) => e.id === firstExpense.id);
+      if (existing && existing.status === 'Pago' && existing.bankAccountId) {
+        accountDeltas[existing.bankAccountId] =
+          (accountDeltas[existing.bankAccountId] || 0) + Number(existing.amount);
       }
+      if (firstExpense.status === 'Pago' && firstExpense.bankAccountId) {
+        accountDeltas[firstExpense.bankAccountId] =
+          (accountDeltas[firstExpense.bankAccountId] || 0) - Number(firstExpense.amount);
+      }
+    } else if (data.deductAccountId) {
+      accountDeltas[data.deductAccountId] =
+        (accountDeltas[data.deductAccountId] || 0) - Number(firstExpense.amount);
+    }
 
-      const hasBalanceChanges = Object.values(accountDeltas).some((d) => Math.abs(d) > 0.0001);
-
-      return {
-        ...prev,
-        expenses: data.isEdit
-          ? prev.expenses.map((e) => (e.id === firstExpense.id ? firstExpense : e))
-          : [...prev.expenses, ...data.expenses],
-        bankAccounts: hasBalanceChanges
-          ? prev.bankAccounts.map((b) =>
-              accountDeltas[b.id]
-                ? { ...b, balance: roundCurrency(Number(b.balance) + accountDeltas[b.id]) }
-                : b
-            )
-          : prev.bankAccounts,
+    const updatedBanks: BankAccountItem[] = [];
+    const nextBanks = current.bankAccounts.map((b) => {
+      if (!accountDeltas[b.id]) return b;
+      const updated = {
+        ...b,
+        balance: roundCurrency(Number(b.balance) + accountDeltas[b.id]),
       };
+      updatedBanks.push(updated);
+      return updated;
     });
+
+    updateState((prev) => ({
+      ...prev,
+      expenses: data.isEdit
+        ? prev.expenses.map((e) => (e.id === firstExpense.id ? firstExpense : e))
+        : [...prev.expenses, ...data.expenses],
+      bankAccounts: updatedBanks.length > 0 ? nextBanks : prev.bankAccounts,
+    }));
+
+    if (isCloudAdmin) {
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [];
+      if (data.isEdit) {
+        ops.push({
+          type: 'set',
+          path: `expenses/${firstExpense.id}`,
+          data: serializeExpense(firstExpense),
+        });
+      } else {
+        data.expenses.forEach((exp) => {
+          ops.push({
+            type: 'set',
+            path: `expenses/${exp.id}`,
+            data: serializeExpense(exp),
+          });
+        });
+      }
+      updatedBanks.forEach((bk) => {
+        ops.push({
+          type: 'set',
+          path: `bank_accounts/${bk.id}`,
+          data: serializeBankAccount(bk),
+        });
+      });
+      void commitOperationsInBatches(ops);
+    }
+
     showToast(
       data.isEdit
-        ? 'Despesa atualizada!'
+        ? 'Conta a pagar atualizada!'
         : data.deductAccountId
-          ? 'Despesa paga e debitada da conta!'
+          ? 'Conta paga e debitada da conta!'
           : data.expenses.length > 1
             ? `${data.expenses.length} parcelas de contas a pagar geradas!`
             : 'Conta a pagar gerada!'
@@ -547,42 +1170,73 @@ export default function App() {
   };
 
   const handlePayExpense = (expenseId: string, bankAccountId: string, paidDate: string) => {
-    const exp = state.expenses.find((e) => e.id === expenseId);
-    const acc = state.bankAccounts.find((b) => b.id === bankAccountId);
+    const current = stateRef.current;
+    const exp = current.expenses.find((e) => e.id === expenseId);
+    const acc = current.bankAccounts.find((b) => b.id === bankAccountId);
     if (!exp || !acc || exp.status === 'Pago') return;
+
+    const updatedExp: ExpenseItem = {
+      ...exp,
+      status: 'Pago',
+      paidDate,
+      bankAccountId: acc.id,
+      bankAccountName: acc.name,
+    };
+
+    const nextBank: BankAccountItem = {
+      ...acc,
+      balance: roundCurrency(Number(acc.balance) - Number(exp.amount)),
+    };
 
     updateState((prev) => {
       const targetExp = prev.expenses.find((e) => e.id === expenseId);
       if (!targetExp || targetExp.status === 'Pago') return prev;
       return {
         ...prev,
-        expenses: prev.expenses.map((e) =>
-          e.id === expenseId
-            ? {
-                ...e,
-                status: 'Pago',
-                paidDate,
-                bankAccountId: acc.id,
-                bankAccountName: acc.name,
-              }
-            : e
-        ),
-        bankAccounts: prev.bankAccounts.map((b) =>
-          b.id === acc.id
-            ? { ...b, balance: roundCurrency(Number(b.balance) - Number(targetExp.amount)) }
-            : b
-        ),
+        expenses: prev.expenses.map((e) => (e.id === expenseId ? updatedExp : e)),
+        bankAccounts: prev.bankAccounts.map((b) => (b.id === acc.id ? nextBank : b)),
       };
     });
+
+    if (isCloudAdmin) {
+      void commitOperationsInBatches([
+        {
+          type: 'set',
+          path: `expenses/${updatedExp.id}`,
+          data: serializeExpense(updatedExp),
+        },
+        {
+          type: 'set',
+          path: `bank_accounts/${nextBank.id}`,
+          data: serializeBankAccount(nextBank),
+        },
+      ]);
+    }
 
     showToast(`Baixa confirmada! ${formatBRL(exp.amount)} debitado de ${acc.name}.`);
   };
 
   const handleRevertExpense = (expenseId: string) => {
-    const exp = state.expenses.find((e) => e.id === expenseId);
+    const current = stateRef.current;
+    const exp = current.expenses.find((e) => e.id === expenseId);
     if (!exp || exp.status !== 'Pago') return;
     const acc = exp.bankAccountId
-      ? state.bankAccounts.find((b) => b.id === exp.bankAccountId)
+      ? current.bankAccounts.find((b) => b.id === exp.bankAccountId)
+      : undefined;
+
+    const updatedExp: ExpenseItem = {
+      ...exp,
+      status: 'Pendente',
+      paidDate: undefined,
+      bankAccountId: undefined,
+      bankAccountName: undefined,
+    };
+
+    const nextBank = acc
+      ? {
+          ...acc,
+          balance: roundCurrency(Number(acc.balance) + Number(exp.amount)),
+        }
       : undefined;
 
     updateState((prev) => {
@@ -590,26 +1244,30 @@ export default function App() {
       if (!targetExp || targetExp.status !== 'Pago') return prev;
       return {
         ...prev,
-        expenses: prev.expenses.map((e) =>
-          e.id === expenseId
-            ? {
-                ...e,
-                status: 'Pendente',
-                paidDate: undefined,
-                bankAccountId: undefined,
-                bankAccountName: undefined,
-              }
-            : e
-        ),
-        bankAccounts: targetExp.bankAccountId
-          ? prev.bankAccounts.map((b) =>
-              b.id === targetExp.bankAccountId
-                ? { ...b, balance: roundCurrency(Number(b.balance) + Number(targetExp.amount)) }
-                : b
-            )
+        expenses: prev.expenses.map((e) => (e.id === expenseId ? updatedExp : e)),
+        bankAccounts: nextBank
+          ? prev.bankAccounts.map((b) => (b.id === nextBank.id ? nextBank : b))
           : prev.bankAccounts,
       };
     });
+
+    if (isCloudAdmin) {
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
+        {
+          type: 'set',
+          path: `expenses/${updatedExp.id}`,
+          data: serializeExpense(updatedExp),
+        },
+      ];
+      if (nextBank) {
+        ops.push({
+          type: 'set',
+          path: `bank_accounts/${nextBank.id}`,
+          data: serializeBankAccount(nextBank),
+        });
+      }
+      void commitOperationsInBatches(ops);
+    }
 
     if (acc) {
       showToast(
@@ -621,72 +1279,106 @@ export default function App() {
   };
 
   const handleDeleteExpense = (id: string) => {
-    const exp = state.expenses.find((e) => e.id === id);
+    const current = stateRef.current;
+    const exp = current.expenses.find((e) => e.id === id);
     const acc = exp?.bankAccountId
-      ? state.bankAccounts.find((b) => b.id === exp.bankAccountId)
+      ? current.bankAccounts.find((b) => b.id === exp.bankAccountId)
       : undefined;
 
-    updateState((prev) => {
-      const target = prev.expenses.find((e) => e.id === id);
-      const shouldRefund = Boolean(target && target.status === 'Pago' && target.bankAccountId);
+    const shouldRefund = Boolean(exp && exp.status === 'Pago' && exp.bankAccountId);
+    const nextBank =
+      shouldRefund && exp && acc
+        ? {
+            ...acc,
+            balance: roundCurrency(Number(acc.balance) + Number(exp.amount)),
+          }
+        : undefined;
 
-      return {
-        ...prev,
-        expenses: prev.expenses.filter((e) => e.id !== id),
-        bankAccounts:
-          shouldRefund && target?.bankAccountId
-            ? prev.bankAccounts.map((b) =>
-                b.id === target.bankAccountId
-                  ? { ...b, balance: roundCurrency(Number(b.balance) + Number(target.amount)) }
-                  : b
-              )
-            : prev.bankAccounts,
-      };
-    });
+    updateState((prev) => ({
+      ...prev,
+      expenses: prev.expenses.filter((e) => e.id !== id),
+      bankAccounts: nextBank
+        ? prev.bankAccounts.map((b) => (b.id === nextBank.id ? nextBank : b))
+        : prev.bankAccounts,
+    }));
+
+    if (isCloudAdmin) {
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
+        { type: 'delete', path: `expenses/${id}` },
+      ];
+      if (nextBank) {
+        ops.push({
+          type: 'set',
+          path: `bank_accounts/${nextBank.id}`,
+          data: serializeBankAccount(nextBank),
+        });
+      }
+      void commitOperationsInBatches(ops);
+    }
 
     if (exp && exp.status === 'Pago' && acc) {
-      showToast(`Despesa removida! ${formatBRL(exp.amount)} estornado para ${acc.name}.`);
+      showToast(`Conta removida! ${formatBRL(exp.amount)} estornado para ${acc.name}.`);
     } else {
-      showToast('Despesa removida.');
+      showToast('Conta a pagar removida.');
     }
   };
 
   const handleSaveFinancialEntry = (entry: FinancialEntryItem, isEdit: boolean) => {
-    updateState((prev) => {
-      const accountDeltas: Record<string, number> = {};
+    const current = stateRef.current;
+    const accountDeltas: Record<string, number> = {};
 
-      if (isEdit) {
-        const existing = prev.financialEntries.find((f) => f.id === entry.id);
-        if (existing && existing.bankAccountId) {
-          const revertDelta =
-            existing.type === 'Entrada' ? -Number(existing.amount) : Number(existing.amount);
-          accountDeltas[existing.bankAccountId] =
-            (accountDeltas[existing.bankAccountId] || 0) + revertDelta;
-        }
+    if (isEdit) {
+      const existing = current.financialEntries.find((f) => f.id === entry.id);
+      if (existing && existing.bankAccountId) {
+        const revertDelta =
+          existing.type === 'Entrada' ? -Number(existing.amount) : Number(existing.amount);
+        accountDeltas[existing.bankAccountId] =
+          (accountDeltas[existing.bankAccountId] || 0) + revertDelta;
       }
+    }
 
-      if (entry.bankAccountId) {
-        const applyDelta = entry.type === 'Entrada' ? Number(entry.amount) : -Number(entry.amount);
-        accountDeltas[entry.bankAccountId] =
-          (accountDeltas[entry.bankAccountId] || 0) + applyDelta;
-      }
+    if (entry.bankAccountId) {
+      const applyDelta = entry.type === 'Entrada' ? Number(entry.amount) : -Number(entry.amount);
+      accountDeltas[entry.bankAccountId] =
+        (accountDeltas[entry.bankAccountId] || 0) + applyDelta;
+    }
 
-      const hasBalanceChanges = Object.values(accountDeltas).some((d) => Math.abs(d) > 0.0001);
-
-      return {
-        ...prev,
-        financialEntries: isEdit
-          ? prev.financialEntries.map((f) => (f.id === entry.id ? entry : f))
-          : [...prev.financialEntries, entry],
-        bankAccounts: hasBalanceChanges
-          ? prev.bankAccounts.map((b) =>
-              accountDeltas[b.id]
-                ? { ...b, balance: roundCurrency(Number(b.balance) + accountDeltas[b.id]) }
-                : b
-            )
-          : prev.bankAccounts,
+    const updatedBanks: BankAccountItem[] = [];
+    const nextBanks = current.bankAccounts.map((b) => {
+      if (!accountDeltas[b.id]) return b;
+      const updated = {
+        ...b,
+        balance: roundCurrency(Number(b.balance) + accountDeltas[b.id]),
       };
+      updatedBanks.push(updated);
+      return updated;
     });
+
+    updateState((prev) => ({
+      ...prev,
+      financialEntries: isEdit
+        ? prev.financialEntries.map((f) => (f.id === entry.id ? entry : f))
+        : [...prev.financialEntries, entry],
+      bankAccounts: updatedBanks.length > 0 ? nextBanks : prev.bankAccounts,
+    }));
+
+    if (isCloudAdmin) {
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
+        {
+          type: 'set',
+          path: `financial_entries/${entry.id}`,
+          data: serializeFinancialEntry(entry),
+        },
+      ];
+      updatedBanks.forEach((bk) => {
+        ops.push({
+          type: 'set',
+          path: `bank_accounts/${bk.id}`,
+          data: serializeBankAccount(bk),
+        });
+      });
+      void commitOperationsInBatches(ops);
+    }
 
     const actionText = entry.type === 'Entrada' ? 'creditado em' : 'debitado de';
     showToast(
@@ -697,32 +1389,47 @@ export default function App() {
   };
 
   const handleDeleteFinancialEntry = (id: string) => {
-    const entry = state.financialEntries.find((f) => f.id === id);
+    const current = stateRef.current;
+    const entry = current.financialEntries.find((f) => f.id === id);
     const acc = entry?.bankAccountId
-      ? state.bankAccounts.find((b) => b.id === entry.bankAccountId)
+      ? current.bankAccounts.find((b) => b.id === entry.bankAccountId)
       : undefined;
 
-    updateState((prev) => {
-      const target = prev.financialEntries.find((f) => f.id === id);
-      const revertDelta = target
-        ? target.type === 'Entrada'
-          ? -Number(target.amount)
-          : Number(target.amount)
-        : 0;
+    const revertDelta = entry
+      ? entry.type === 'Entrada'
+        ? -Number(entry.amount)
+        : Number(entry.amount)
+      : 0;
 
-      return {
-        ...prev,
-        financialEntries: prev.financialEntries.filter((f) => f.id !== id),
-        bankAccounts:
-          target?.bankAccountId && revertDelta !== 0
-            ? prev.bankAccounts.map((b) =>
-                b.id === target.bankAccountId
-                  ? { ...b, balance: roundCurrency(Number(b.balance) + revertDelta) }
-                  : b
-              )
-            : prev.bankAccounts,
-      };
-    });
+    const nextBank =
+      entry?.bankAccountId && acc && revertDelta !== 0
+        ? {
+            ...acc,
+            balance: roundCurrency(Number(acc.balance) + revertDelta),
+          }
+        : undefined;
+
+    updateState((prev) => ({
+      ...prev,
+      financialEntries: prev.financialEntries.filter((f) => f.id !== id),
+      bankAccounts: nextBank
+        ? prev.bankAccounts.map((b) => (b.id === nextBank.id ? nextBank : b))
+        : prev.bankAccounts,
+    }));
+
+    if (isCloudAdmin) {
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
+        { type: 'delete', path: `financial_entries/${id}` },
+      ];
+      if (nextBank) {
+        ops.push({
+          type: 'set',
+          path: `bank_accounts/${nextBank.id}`,
+          data: serializeBankAccount(nextBank),
+        });
+      }
+      void commitOperationsInBatches(ops);
+    }
 
     if (entry && acc) {
       showToast(
@@ -739,19 +1446,32 @@ export default function App() {
       showToast('Informe o nome da categoria.', 'error');
       return false;
     }
-    const list = kind === 'Receita' ? state.incomeCategories : state.expenseCategories;
+    const current = stateRef.current;
+    const list = kind === 'Receita' ? current.incomeCategories : current.expenseCategories;
     const exists = list.some((c) => c.toLowerCase() === trimmed.toLowerCase());
     if (exists) {
       showToast(`Essa categoria de ${kind.toLowerCase()} já está cadastrada.`, 'error');
       return false;
     }
+
+    const nextIncome =
+      kind === 'Receita' ? [...current.incomeCategories, trimmed] : current.incomeCategories;
+    const nextExpense =
+      kind === 'Despesa' ? [...current.expenseCategories, trimmed] : current.expenseCategories;
+
     updateState((prev) => ({
       ...prev,
-      incomeCategories:
-        kind === 'Receita' ? [...prev.incomeCategories, trimmed] : prev.incomeCategories,
-      expenseCategories:
-        kind === 'Despesa' ? [...prev.expenseCategories, trimmed] : prev.expenseCategories,
+      incomeCategories: nextIncome,
+      expenseCategories: nextExpense,
     }));
+
+    if (isCloudAdmin) {
+      void writeSingleDoc(
+        'shop_private/config',
+        serializeShopPrivate(current.settings, nextExpense, nextIncome)
+      );
+    }
+
     showToast(`Categoria de ${kind.toLowerCase()} incluída com sucesso!`);
     return true;
   };
@@ -762,7 +1482,8 @@ export default function App() {
       showToast('Informe o nome da categoria.', 'error');
       return false;
     }
-    const list = kind === 'Receita' ? state.incomeCategories : state.expenseCategories;
+    const current = stateRef.current;
+    const list = kind === 'Receita' ? current.incomeCategories : current.expenseCategories;
     const duplicate = list.some(
       (c) => c !== oldName && c.toLowerCase() === trimmed.toLowerCase()
     );
@@ -770,16 +1491,20 @@ export default function App() {
       showToast(`Já existe outra categoria de ${kind.toLowerCase()} com esse nome.`, 'error');
       return false;
     }
+
+    const nextIncome =
+      kind === 'Receita'
+        ? current.incomeCategories.map((c) => (c === oldName ? trimmed : c))
+        : current.incomeCategories;
+    const nextExpense =
+      kind === 'Despesa'
+        ? current.expenseCategories.map((c) => (c === oldName ? trimmed : c))
+        : current.expenseCategories;
+
     updateState((prev) => ({
       ...prev,
-      incomeCategories:
-        kind === 'Receita'
-          ? prev.incomeCategories.map((c) => (c === oldName ? trimmed : c))
-          : prev.incomeCategories,
-      expenseCategories:
-        kind === 'Despesa'
-          ? prev.expenseCategories.map((c) => (c === oldName ? trimmed : c))
-          : prev.expenseCategories,
+      incomeCategories: nextIncome,
+      expenseCategories: nextExpense,
       expenses:
         kind === 'Despesa'
           ? prev.expenses.map((e) => (e.category === oldName ? { ...e, category: trimmed } : e))
@@ -791,12 +1516,48 @@ export default function App() {
         return matchesKind && f.category === oldName ? { ...f, category: trimmed } : f;
       }),
     }));
+
+    if (isCloudAdmin) {
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
+        {
+          type: 'set',
+          path: 'shop_private/config',
+          data: serializeShopPrivate(current.settings, nextExpense, nextIncome),
+        },
+      ];
+      if (kind === 'Despesa') {
+        current.expenses.forEach((e) => {
+          if (e.category === oldName) {
+            ops.push({
+              type: 'set',
+              path: `expenses/${e.id}`,
+              data: serializeExpense({ ...e, category: trimmed }),
+            });
+          }
+        });
+      }
+      current.financialEntries.forEach((f) => {
+        const matchesKind =
+          (kind === 'Receita' && f.type === 'Entrada') ||
+          (kind === 'Despesa' && f.type === 'Saída');
+        if (matchesKind && f.category === oldName) {
+          ops.push({
+            type: 'set',
+            path: `financial_entries/${f.id}`,
+            data: serializeFinancialEntry({ ...f, category: trimmed }),
+          });
+        }
+      });
+      void commitOperationsInBatches(ops);
+    }
+
     showToast('Categoria alterada com sucesso!');
     return true;
   };
 
   const handleDeleteCategory = (name: string, kind: CategoryKind) => {
-    const list = kind === 'Receita' ? state.incomeCategories : state.expenseCategories;
+    const current = stateRef.current;
+    const list = kind === 'Receita' ? current.incomeCategories : current.expenseCategories;
     if (list.length <= 1) {
       showToast(
         `É necessário manter pelo menos uma categoria de ${kind.toLowerCase()} cadastrada.`,
@@ -804,22 +1565,55 @@ export default function App() {
       );
       return;
     }
+
+    const nextIncome =
+      kind === 'Receita'
+        ? current.incomeCategories.filter((c) => c !== name)
+        : current.incomeCategories;
+    const nextExpense =
+      kind === 'Despesa'
+        ? current.expenseCategories.filter((c) => c !== name)
+        : current.expenseCategories;
+
     updateState((prev) => ({
       ...prev,
-      incomeCategories:
-        kind === 'Receita'
-          ? prev.incomeCategories.filter((c) => c !== name)
-          : prev.incomeCategories,
-      expenseCategories:
-        kind === 'Despesa'
-          ? prev.expenseCategories.filter((c) => c !== name)
-          : prev.expenseCategories,
+      incomeCategories: nextIncome,
+      expenseCategories: nextExpense,
     }));
+
+    if (isCloudAdmin) {
+      void writeSingleDoc(
+        'shop_private/config',
+        serializeShopPrivate(current.settings, nextExpense, nextIncome)
+      );
+    }
+
     showToast('Categoria excluída.');
   };
 
   const handleSaveSettings = (settings: ShopSettings) => {
+    const current = stateRef.current;
     updateState((prev) => ({ ...prev, settings }));
+
+    if (isCloudAdmin) {
+      void commitOperationsInBatches([
+        {
+          type: 'set',
+          path: 'shop_public/info',
+          data: serializeShopPublic(settings),
+        },
+        {
+          type: 'set',
+          path: 'shop_private/config',
+          data: serializeShopPrivate(
+            settings,
+            current.expenseCategories,
+            current.incomeCategories
+          ),
+        },
+      ]);
+    }
+
     showToast('Configurações da barbearia salvas!');
   };
 
@@ -830,6 +1624,7 @@ export default function App() {
       {viewMode === 'client' ? (
         <ClientPortal
           state={state}
+          busySlots={busySlots}
           onRequestBarberArea={handleRequestBarberArea}
           onConfirmBooking={handleClientBooking}
         />
@@ -861,6 +1656,10 @@ export default function App() {
           onDeleteCategory={handleDeleteCategory}
           onSaveSettings={handleSaveSettings}
           onShowToast={showToast}
+          cloudUserEmail={firebaseUser?.email ?? null}
+          isCloudConnected={isCloudAdmin}
+          onConnectGoogleCloud={handleConnectGoogleCloud}
+          onForcePushLocalToCloud={handleForcePushLocalToCloud}
         />
       )}
 
@@ -870,6 +1669,7 @@ export default function App() {
         adminPass={state.settings.adminPass}
         onClose={() => setLoginModalOpen(false)}
         onLoginSuccess={handleLoginSuccess}
+        onGoogleLogin={handleGoogleLogin}
       />
     </>
   );

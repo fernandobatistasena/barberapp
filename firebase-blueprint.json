@@ -1,0 +1,652 @@
+{
+  "entities": {
+    "ShopPublic": {
+      "title": "ShopPublic",
+      "description": "Public shop profile, address, and opening hours displayed in the client booking portal.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "slogan": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "logo": {
+          "type": "string",
+          "maxLength": 250000
+        },
+        "cep": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "street": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "number": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "neighborhood": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "state": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "mapsUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "hours": {
+          "type": "array"
+        },
+        "initialized": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "name",
+        "slogan",
+        "phone",
+        "logo",
+        "cep",
+        "street",
+        "number",
+        "neighborhood",
+        "city",
+        "state",
+        "mapsUrl",
+        "hours",
+        "initialized",
+        "updatedAt"
+      ]
+    },
+    "ShopPrivate": {
+      "title": "ShopPrivate",
+      "description": "Admin-only shop configuration including local fallback credentials and financial categories.",
+      "type": "object",
+      "properties": {
+        "adminUser": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "adminPass": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "expenseCategories": {
+          "type": "array"
+        },
+        "incomeCategories": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "adminUser",
+        "adminPass",
+        "expenseCategories",
+        "incomeCategories",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized barbershop administrator account.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "name", "createdAt"]
+    },
+    "Service": {
+      "title": "Service",
+      "description": "Barbershop service offered in the catalog.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "price": {
+          "type": "number"
+        },
+        "duration": {
+          "type": "number"
+        },
+        "desc": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "price", "duration", "desc", "updatedAt"]
+    },
+    "Barber": {
+      "title": "Barber",
+      "description": "Barbershop team professional.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "commission": {
+          "type": "number"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "role", "commission", "active", "updatedAt"]
+    },
+    "BusySlot": {
+      "title": "BusySlot",
+      "description": "Non-PII occupied time slot lock for preventing double-bookings in the public portal.",
+      "type": "object",
+      "properties": {
+        "barberId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "time": {
+          "type": "string",
+          "pattern": "^\\d{2}:\\d{2}$",
+          "maxLength": 5
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Confirmado", "Em Atendimento", "Concluído"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["barberId", "date", "time", "status", "createdAt"]
+    },
+    "PublicBooking": {
+      "title": "PublicBooking",
+      "description": "Pending booking request submitted by a public customer, synced into admin appointments.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "clientPhone": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 30
+        },
+        "serviceId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "serviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "price": {
+          "type": "number"
+        },
+        "barberId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "barberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "time": {
+          "type": "string",
+          "pattern": "^\\d{2}:\\d{2}$",
+          "maxLength": 5
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "clientName",
+        "clientPhone",
+        "serviceId",
+        "serviceName",
+        "price",
+        "barberId",
+        "barberName",
+        "date",
+        "time",
+        "createdAt"
+      ]
+    },
+    "Client": {
+      "title": "Client",
+      "description": "Customer profile with visit count and contact phone (admin-only PII).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 30
+        },
+        "visits": {
+          "type": "number"
+        },
+        "lastVisit": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "phone", "visits", "lastVisit", "updatedAt"]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Full appointment record managed by barbershop admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "clientId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "clientPhone": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 30
+        },
+        "serviceId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "serviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "price": {
+          "type": "number"
+        },
+        "barberId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "barberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "time": {
+          "type": "string",
+          "pattern": "^\\d{2}:\\d{2}$",
+          "maxLength": 5
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Confirmado", "Em Atendimento", "Concluído", "Cancelado"]
+        },
+        "payment": {
+          "type": "string",
+          "enum": ["PIX", "Cartão Débito", "Cartão Crédito", "Dinheiro", "Pix", "Cartão"]
+        },
+        "bankAccountId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "bankAccountName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "clientId",
+        "clientName",
+        "clientPhone",
+        "serviceId",
+        "serviceName",
+        "price",
+        "barberId",
+        "barberName",
+        "date",
+        "time",
+        "status",
+        "payment",
+        "updatedAt"
+      ]
+    },
+    "BankAccount": {
+      "title": "BankAccount",
+      "description": "Bank account or cash drawer tracked in financial control.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "type": {
+          "type": "string",
+          "enum": ["Conta Corrente", "Dinheiro / Caixa"]
+        },
+        "balance": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "type", "balance", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Bill / accounts payable entry managed in finance.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "amount": {
+          "type": "number"
+        },
+        "dueDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pendente", "Pago"]
+        },
+        "paidDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "bankAccountId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "bankAccountName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "category",
+        "amount",
+        "dueDate",
+        "status",
+        "updatedAt"
+      ]
+    },
+    "FinancialEntry": {
+      "title": "FinancialEntry",
+      "description": "Manual income or expense ledger movement linked to a bank account.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "enum": ["Entrada", "Saída"]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "amount": {
+          "type": "number"
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "payment": {
+          "type": "string",
+          "enum": ["PIX", "Cartão Débito", "Cartão Crédito", "Dinheiro", "Pix", "Cartão"]
+        },
+        "bankAccountId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "bankAccountName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "description",
+        "category",
+        "amount",
+        "date",
+        "payment",
+        "bankAccountId",
+        "bankAccountName",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/shop_public/{docId}": {
+      "schema": { "$ref": "#/entities/ShopPublic" },
+      "description": "Public shop profile, address, and business hours."
+    },
+    "/shop_private/{docId}": {
+      "schema": { "$ref": "#/entities/ShopPrivate" },
+      "description": "Admin-only credentials and income/expense category lists."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized barbershop admin accounts."
+    },
+    "/services/{serviceId}": {
+      "schema": { "$ref": "#/entities/Service" },
+      "description": "Barbershop services catalog."
+    },
+    "/barbers/{barberId}": {
+      "schema": { "$ref": "#/entities/Barber" },
+      "description": "Barbershop team members."
+    },
+    "/busy_slots/{slotId}": {
+      "schema": { "$ref": "#/entities/BusySlot" },
+      "description": "Non-PII occupied schedule slots for preventing double-bookings."
+    },
+    "/public_bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/PublicBooking" },
+      "description": "Public customer booking submissions waiting for admin ingestion."
+    },
+    "/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/Client" },
+      "description": "Admin-only customer directory."
+    },
+    "/appointments/{apptId}": {
+      "schema": { "$ref": "#/entities/Appointment" },
+      "description": "Admin-only appointments list."
+    },
+    "/bank_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/BankAccount" },
+      "description": "Admin-only bank accounts and cash drawer."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Admin-only accounts payable."
+    },
+    "/financial_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/FinancialEntry" },
+      "description": "Admin-only manual ledger entries."
+    }
+  }
+}

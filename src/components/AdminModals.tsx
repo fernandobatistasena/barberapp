@@ -47,6 +47,8 @@ interface NewBookingModalProps {
   appointments?: AppointmentItem[];
   absences?: BarberAbsenceItem[];
   hours?: DayHours[];
+  defaultBarberId?: string;
+  defaultDate?: string;
   onClose: () => void;
   onSave: (data: {
     clientName: string;
@@ -56,6 +58,7 @@ interface NewBookingModalProps {
     date: string;
     time: string;
     payment: PaymentMethod;
+    status: 'Confirmado' | 'Aguardando';
   }) => void;
 }
 
@@ -66,6 +69,8 @@ export function NewBookingModal({
   appointments = [],
   absences = [],
   hours = [],
+  defaultBarberId,
+  defaultDate,
   onClose,
   onSave,
 }: NewBookingModalProps) {
@@ -77,18 +82,24 @@ export function NewBookingModal({
   const [date, setDate] = useState(getTodayStr());
   const [time, setTime] = useState('10:00');
   const [payment, setPayment] = useState<PaymentMethod>('PIX');
+  const [status, setStatus] = useState<'Confirmado' | 'Aguardando'>('Confirmado');
 
   useEffect(() => {
     if (isOpen) {
       setClientName('');
       setClientPhone('');
       setServiceId(services[0]?.id || '');
-      setBarberId(activeBarbers[0]?.id || '');
-      setDate(getTodayStr());
+      const initialBarber =
+        defaultBarberId && activeBarbers.some((b) => b.id === defaultBarberId)
+          ? defaultBarberId
+          : activeBarbers[0]?.id || '';
+      setBarberId(initialBarber);
+      setDate(defaultDate || getTodayStr());
       setTime('10:00');
       setPayment('PIX');
+      setStatus('Confirmado');
     }
-  }, [isOpen, services, barbers]);
+  }, [isOpen, services, barbers, defaultBarberId, defaultDate]);
 
   const conflictInfo = useMemo(() => {
     const srv = services.find((s) => s.id === serviceId);
@@ -185,6 +196,7 @@ export function NewBookingModal({
       date,
       time,
       payment,
+      status,
     });
   };
 
@@ -326,21 +338,37 @@ export function NewBookingModal({
             </div>
           )}
 
-          <div>
-            <label htmlFor="mb-payment" className="block text-xs text-gray-400 mb-1">
-              Forma de Pagamento *
-            </label>
-            <select
-              id="mb-payment"
-              value={payment}
-              onChange={(e) => setPayment(e.target.value as PaymentMethod)}
-              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-            >
-              <option value="PIX">PIX</option>
-              <option value="Cartão Débito">Cartão Débito</option>
-              <option value="Cartão Crédito">Cartão Crédito</option>
-              <option value="Dinheiro">Dinheiro</option>
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="mb-payment" className="block text-xs text-gray-400 mb-1">
+                Forma de Pagamento *
+              </label>
+              <select
+                id="mb-payment"
+                value={payment}
+                onChange={(e) => setPayment(e.target.value as PaymentMethod)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              >
+                <option value="PIX">PIX</option>
+                <option value="Cartão Débito">Cartão Débito</option>
+                <option value="Cartão Crédito">Cartão Crédito</option>
+                <option value="Dinheiro">Dinheiro</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="mb-status" className="block text-xs text-gray-400 mb-1">
+                Situação na Agenda *
+              </label>
+              <select
+                id="mb-status"
+                value={status}
+                onChange={(e) => setStatus(e.target.value as 'Confirmado' | 'Aguardando')}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              >
+                <option value="Confirmado">Confirmado</option>
+                <option value="Aguardando">Não confirmado (Aguardando)</option>
+              </select>
+            </div>
           </div>
           <button
             type="submit"
@@ -1435,7 +1463,9 @@ export function DeleteBarberModal({
     ? appointments.filter(
         (a) =>
           a.barberId === barber.id &&
-          (a.status === 'Confirmado' || a.status === 'Em Atendimento')
+          (a.status === 'Aguardando' ||
+            a.status === 'Confirmado' ||
+            a.status === 'Em Atendimento')
       ).length
     : 0;
 

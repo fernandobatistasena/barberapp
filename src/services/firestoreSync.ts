@@ -36,7 +36,7 @@ export interface BusySlotItem {
   barberId: string;
   date: string;
   time: string;
-  status: 'Confirmado' | 'Em Atendimento' | 'Concluído';
+  status: 'Aguardando' | 'Confirmado' | 'Em Atendimento' | 'Concluído';
   duration?: number;
   bookingId?: string;
 }
@@ -555,7 +555,7 @@ export async function submitPublicBookingToCloud(params: {
     barberId,
     date,
     time,
-    status: 'Confirmado',
+    status: 'Aguardando',
     duration,
     bookingId,
     createdAt: serverTimestamp(),
@@ -574,7 +574,7 @@ export async function submitPublicBookingToCloud(params: {
       barberName: bookingPayload.barberName,
       date,
       time,
-      status: 'Confirmado',
+      status: 'Aguardando',
       payment: 'PIX',
       updatedAt: serverTimestamp(),
     };
@@ -805,7 +805,7 @@ export function subscribePublicCloudData(callbacks: {
   const unsubBusySlots = onSnapshot(
     query(
       collection(db, 'busy_slots'),
-      where('status', 'in', ['Confirmado', 'Em Atendimento', 'Concluído']),
+      where('status', 'in', ['Aguardando', 'Confirmado', 'Em Atendimento', 'Concluído']),
       limit(500)
     ),
     (snap) => {

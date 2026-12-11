@@ -306,7 +306,7 @@ export default function App() {
               date: b.date,
               time: b.time,
               notes: b.notes,
-              status: 'Confirmado',
+              status: 'Aguardando',
               payment: 'PIX',
             };
 
@@ -512,7 +512,7 @@ export default function App() {
       date: params.date,
       time: params.time,
       notes: params.notes,
-      status: 'Confirmado',
+      status: 'Aguardando',
       payment: 'PIX',
     };
 
@@ -567,7 +567,7 @@ export default function App() {
             barberId: params.barber.id,
             date: params.date,
             time: params.time,
-            status: 'Confirmado',
+            status: 'Aguardando',
             duration: params.service.duration,
             bookingId: newAppt.id,
             createdAt: serverTimestamp(),
@@ -928,6 +928,7 @@ export default function App() {
     date: string;
     time: string;
     payment: PaymentMethod;
+    status?: 'Confirmado' | 'Aguardando';
   }) => {
     const current = stateRef.current;
     const cleanTargetPhone = data.clientPhone.replace(/\D/g, '');
@@ -950,6 +951,8 @@ export default function App() {
           lastVisit: data.date,
         };
 
+    const initialStatus: AppointmentStatus = data.status || 'Confirmado';
+
     const newAppt: AppointmentItem = {
       id: 'a' + Date.now(),
       clientId,
@@ -963,7 +966,7 @@ export default function App() {
       barberName: data.barber.name,
       date: data.date,
       time: data.time,
-      status: 'Confirmado',
+      status: initialStatus,
       payment: data.payment,
     };
 
@@ -1009,7 +1012,7 @@ export default function App() {
         newAppt.barberId,
         newAppt.date,
         newAppt.time,
-        'Confirmado',
+        initialStatus,
         newAppt.duration,
         newAppt.id
       );
@@ -1107,7 +1110,7 @@ export default function App() {
     const nextAppointments = current.appointments.map((a) => {
       if (a.barberId !== barberId) return a;
       let updated: AppointmentItem;
-      if (a.status === 'Confirmado' || a.status === 'Em Atendimento') {
+      if (a.status === 'Aguardando' || a.status === 'Confirmado' || a.status === 'Em Atendimento') {
         if (targetBarber) {
           updated = { ...a, barberId: targetBarber.id, barberName: targetBarber.name };
         } else {
@@ -1238,7 +1241,9 @@ export default function App() {
             const updated: AppointmentItem = {
               ...a,
               status:
-                a.status === 'Confirmado' || a.status === 'Em Atendimento'
+                a.status === 'Aguardando' ||
+                a.status === 'Confirmado' ||
+                a.status === 'Em Atendimento'
                   ? ('Cancelado' as AppointmentStatus)
                   : a.status,
               clientName: 'Cliente Removido',

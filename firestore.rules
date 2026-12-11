@@ -155,7 +155,7 @@ service cloud.firestore {
         isValidId(data.barberId) &&
         isValidDateStr(data.date) &&
         isValidTimeStr(data.time) &&
-        data.status in ['Confirmado', 'Em Atendimento', 'Concluído'] &&
+        data.status in ['Aguardando', 'Confirmado', 'Em Atendimento', 'Concluído'] &&
         (!('duration' in data) || (data.duration is number && data.duration >= 5 && data.duration <= 600)) &&
         (!('bookingId' in data) || isValidId(data.bookingId)) &&
         data.createdAt == request.time;
@@ -217,7 +217,7 @@ service cloud.firestore {
         isValidDateStr(data.date) &&
         isValidTimeStr(data.time) &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
-        data.status in ['Confirmado', 'Em Atendimento', 'Concluído', 'Cancelado'] &&
+        data.status in ['Aguardando', 'Confirmado', 'Em Atendimento', 'Concluído', 'Cancelado'] &&
         isValidPayment(data.payment) &&
         data.updatedAt == request.time;
     }
@@ -258,7 +258,7 @@ service cloud.firestore {
         isValidDateStr(data.date) &&
         isValidTimeStr(data.time) &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
-        data.status in ['Confirmado', 'Em Atendimento', 'Concluído', 'Cancelado'] &&
+        data.status in ['Aguardando', 'Confirmado', 'Em Atendimento', 'Concluído', 'Cancelado'] &&
         isValidPayment(data.payment) &&
         (!('bankAccountId' in data) || isValidId(data.bankAccountId)) &&
         (!('bankAccountName' in data) || (data.bankAccountName is string && data.bankAccountName.size() <= 120)) &&
@@ -388,12 +388,12 @@ service cloud.firestore {
 
     match /busy_slots/{slotId} {
       allow get: if isValidId(slotId);
-      allow list: if existing().status in ['Confirmado', 'Em Atendimento', 'Concluído'];
+      allow list: if existing().status in ['Aguardando', 'Confirmado', 'Em Atendimento', 'Concluído'];
       allow create: if isValidId(slotId) &&
         isValidBusySlot(incoming()) &&
         slotId == incoming().barberId + '_' + incoming().date + '_' + incoming().time[0:2] + '-' + incoming().time[3:5] &&
         exists(/databases/$(database)/documents/barbers/$(incoming().barberId)) &&
-        (isAdmin() || (incoming().status == 'Confirmado' && !exists(/databases/$(database)/documents/busy_slots/$(slotId))));
+        (isAdmin() || (incoming().status in ['Aguardando', 'Confirmado'] && !exists(/databases/$(database)/documents/busy_slots/$(slotId))));
       allow update: if isAdmin() && isValidId(slotId) && isValidBusySlot(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['barberId', 'date', 'time', 'status', 'duration', 'bookingId']);
@@ -432,7 +432,7 @@ service cloud.firestore {
       allow list: if isAdmin() || isValidPhoneKey(phoneDigits);
       allow create: if isValidPhoneKey(phoneDigits) && isValidId(apptId) && isValidClientHistoryAppt(incoming(), apptId) && (
         isAdmin() || (
-          incoming().status == 'Confirmado' &&
+          incoming().status in ['Aguardando', 'Confirmado'] &&
           exists(/databases/$(database)/documents/services/$(incoming().serviceId)) &&
           exists(/databases/$(database)/documents/barbers/$(incoming().barberId))
         )
@@ -440,7 +440,7 @@ service cloud.firestore {
       allow update: if isValidPhoneKey(phoneDigits) && isValidId(apptId) && isValidClientHistoryAppt(incoming(), apptId) &&
         incoming().id == existing().id && (
         isAdmin() || (
-          existing().status in ['Confirmado', 'Em Atendimento'] &&
+          existing().status in ['Aguardando', 'Confirmado', 'Em Atendimento'] &&
           incoming().status == 'Cancelado' &&
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
         )

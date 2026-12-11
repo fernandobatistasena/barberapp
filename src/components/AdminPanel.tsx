@@ -51,6 +51,7 @@ interface AdminPanelProps {
     date: string;
     time: string;
     payment: PaymentMethod;
+    status?: 'Confirmado' | 'Aguardando';
   }) => void;
   onSaveService: (service: ServiceItem, isEdit: boolean) => void;
   onDeleteService: (id: string) => void;
@@ -147,10 +148,11 @@ export function AdminPanel({
   const currentMonthStr = todayStr.slice(0, 7);
   const [dashboardMonth, setDashboardMonth] = useState<string>(currentMonthStr);
 
-  // Agenda filters
-  const [agendaDateFilter, setAgendaDateFilter] = useState('');
+  // Agenda filters (default to today for clean Kanban queue)
+  const [agendaDateFilter, setAgendaDateFilter] = useState(todayStr);
   const [agendaBarberFilter, setAgendaBarberFilter] = useState('all');
   const [agendaStatusFilter, setAgendaStatusFilter] = useState('all');
+  const [agendaViewMode, setAgendaViewMode] = useState<'kanban' | 'list'>('kanban');
 
   // Absence filters
   const [absenceBarberFilter, setAbsenceBarberFilter] = useState('all');
@@ -171,6 +173,10 @@ export function AdminPanel({
 
   // Modals state
   const [showNewBookingModal, setShowNewBookingModal] = useState(false);
+  const [newBookingDefaultBarberId, setNewBookingDefaultBarberId] = useState<string | undefined>(
+    undefined
+  );
+  const [newBookingDefaultDate, setNewBookingDefaultDate] = useState<string | undefined>(undefined);
   const [completingAppointment, setCompletingAppointment] = useState<AppointmentItem | null>(null);
   const [serviceModalOpen, setServiceModalOpen] = useState(false);
   const [editingService, setEditingService] = useState<ServiceItem | null>(null);
@@ -435,19 +441,25 @@ export function AdminPanel({
 
   const renderAppointmentCard = (a: AppointmentItem) => {
     const statusColors: Record<AppointmentStatus, string> = {
+      Aguardando: 'bg-amber-500/20 text-amber-300',
       Confirmado: 'bg-sky-500/15 text-sky-400',
       'Em Atendimento': 'bg-amber-500/15 text-amber-400',
       Concluído: 'bg-emerald-500/15 text-emerald-400',
       Cancelado: 'bg-red-500/15 text-red-400',
     };
+    const isUnconfirmed = a.status === 'Aguardando';
     const cleanPhone = (a.clientPhone || '').replace(/\D/g, '');
     return (
       <div
         key={a.id}
-        className="p-4 rounded-xl bg-[#0B0C0E] border border-white/10 flex flex-wrap items-center justify-between gap-3"
+        className={`p-4 rounded-xl flex flex-wrap items-center justify-between gap-3 border ${
+          isUnconfirmed
+            ? 'bg-amber-500/10 border-amber-400/60'
+            : 'bg-[#0B0C0E] border-white/10'
+        }`}
       >
         <div className="flex items-center gap-3.5">
-          <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 font-bold text-sm text-center">
+          <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 font-bold text-sm text-center tabular-nums">
             <div>{a.time}</div>
             <div className="text-[10px] text-gray-400 font-normal">
               {a.date.split('-').reverse().slice(0, 2).join('/')}
@@ -461,7 +473,7 @@ export function AdminPanel({
                   statusColors[a.status] || 'bg-white/10 text-gray-300'
                 }`}
               >
-                {a.status}
+                {a.status === 'Aguardando' ? 'Não confirmado' : a.status}
               </span>
             </div>
             <p className="text-xs text-gray-400 mt-0.5">
@@ -478,6 +490,16 @@ export function AdminPanel({
           </div>
         </div>
         <div className="flex items-center gap-1.5">
+          {isUnconfirmed && (
+            <button
+              type="button"
+              onClick={() => onUpdateApptStatus(a.id, 'Confirmado')}
+              title="Confirmar horário do cliente"
+              className="px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-black text-xs font-bold transition cursor-pointer"
+            >
+              <i className="fa-solid fa-check-double mr-1" /> Confirmar
+            </button>
+          )}
           {a.status !== 'Concluído' && a.status !== 'Cancelado' && (
             <>
               <button
@@ -722,7 +744,13 @@ export function AdminPanel({
             )}
             <button
               type="button"
-              onClick={() => setShowNewBookingModal(true)}
+              onClick={() => {
+                setNewBookingDefaultBarberId(
+                  agendaBarberFilter !== 'all' ? agendaBarberFilter : undefined
+                );
+                setNewBookingDefaultDate(agendaDateFilter || todayStr);
+                setShowNewBookingModal(true);
+              }}
               className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 shadow-md hover:brightness-110 transition cursor-pointer"
             >
               <i className="fa-solid fa-plus" /> Novo Encaixe
@@ -895,10 +923,12 @@ export function AdminPanel({
           {/* ABA: AGENDA */}
           {activeTab === 'agenda' && (
             <div id="tab-agenda" className="admin-tab space-y-5 fade-in">
-              <div className="card-surface rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-3">
+              <div className="card-surface rounded-2xl p-4 flex flex-wrap items-end justify-between gap-4">
+                <div className="flex flex-wrap items-end gap-3">
                   <div>
-                    <label className="block text-[11px] text-gray-400 mb-1">Data</label>
+                    <label htmlFor="agenda-filter-date" className="block text-[11px] text-gray-400 mb-1">
+                      Data
+                    </label>
                     <input
                       type="date"
                       id="agenda-filter-date"
@@ -908,14 +938,16 @@ export function AdminPanel({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-gray-400 mb-1">Barbeiro</label>
+                    <label htmlFor="agenda-filter-barber" className="block text-[11px] text-gray-400 mb-1">
+                      Profissional
+                    </label>
                     <select
                       id="agenda-filter-barber"
                       value={agendaBarberFilter}
                       onChange={(e) => setAgendaBarberFilter(e.target.value)}
                       className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-sm text-white"
                     >
-                      <option value="all">Todos os Barbeiros</option>
+                      <option value="all">Todos os Profissionais</option>
                       {state.barbers.map((b) => (
                         <option key={b.id} value={b.id}>
                           {b.name}
@@ -924,7 +956,9 @@ export function AdminPanel({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] text-gray-400 mb-1">Status</label>
+                    <label htmlFor="agenda-filter-status" className="block text-[11px] text-gray-400 mb-1">
+                      Status
+                    </label>
                     <select
                       id="agenda-filter-status"
                       value={agendaStatusFilter}
@@ -932,6 +966,7 @@ export function AdminPanel({
                       className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-sm text-white"
                     >
                       <option value="all">Todos</option>
+                      <option value="Aguardando">Não Confirmado (Aguardando)</option>
                       <option value="Confirmado">Confirmado</option>
                       <option value="Em Atendimento">Em Atendimento</option>
                       <option value="Concluído">Concluído</option>
@@ -939,28 +974,408 @@ export function AdminPanel({
                     </select>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAgendaDateFilter('');
-                    setAgendaBarberFilter('all');
-                    setAgendaStatusFilter('all');
-                  }}
-                  className="text-xs text-amber-400 hover:underline cursor-pointer"
-                >
-                  Mostrar Todos os Dias
-                </button>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAgendaDateFilter(todayStr)}
+                    className={`px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      agendaDateFilter === todayStr
+                        ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40'
+                        : 'bg-[#0B0C0E] text-gray-300 hover:text-white border border-white/10'
+                    }`}
+                  >
+                    Hoje
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAgendaDateFilter('');
+                      setAgendaBarberFilter('all');
+                      setAgendaStatusFilter('all');
+                    }}
+                    className={`px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      agendaDateFilter === '' &&
+                      agendaBarberFilter === 'all' &&
+                      agendaStatusFilter === 'all'
+                        ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40'
+                        : 'bg-[#0B0C0E] text-gray-300 hover:text-white border border-white/10'
+                    }`}
+                  >
+                    Todos os Dias
+                  </button>
+
+                  <div className="flex items-center p-1 rounded-xl bg-[#0B0C0E] border border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => setAgendaViewMode('kanban')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                        agendaViewMode === 'kanban'
+                          ? 'gold-gradient text-black'
+                          : 'text-gray-400 hover:text-white'
+                      }`}
+                    >
+                      <i className="fa-solid fa-columns mr-1" /> Kanban
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAgendaViewMode('list')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                        agendaViewMode === 'list'
+                          ? 'gold-gradient text-black'
+                          : 'text-gray-400 hover:text-white'
+                      }`}
+                    >
+                      <i className="fa-solid fa-list mr-1" /> Lista
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              <div id="admin-agenda-list" className="space-y-3">
-                {filteredAgenda.length > 0 ? (
-                  filteredAgenda.map((a) => renderAppointmentCard(a))
-                ) : (
-                  <div className="card-surface rounded-2xl p-8 text-center text-sm text-gray-400">
-                    Nenhum agendamento encontrado para os filtros selecionados.
-                  </div>
-                )}
-              </div>
+              {agendaViewMode === 'kanban' ? (
+                (() => {
+                  const visibleBarbers = state.barbers.filter((b) => {
+                    if (agendaBarberFilter !== 'all') return b.id === agendaBarberFilter;
+                    if (b.active) return true;
+                    return filteredAgenda.some((a) => a.barberId === b.id);
+                  });
+
+                  if (visibleBarbers.length === 0) {
+                    return (
+                      <div className="card-surface rounded-2xl p-8 text-center text-sm text-gray-400">
+                        Nenhum profissional cadastrado para exibir na agenda.
+                      </div>
+                    );
+                  }
+
+                  const gridLayoutClass =
+                    visibleBarbers.length === 1
+                      ? 'grid grid-cols-1 max-w-lg gap-4'
+                      : visibleBarbers.length === 2
+                        ? 'grid grid-cols-1 md:grid-cols-2 gap-4 items-start'
+                        : visibleBarbers.length === 3
+                          ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start'
+                          : 'flex gap-4 overflow-x-auto pb-3 items-start';
+
+                  return (
+                    <div id="admin-agenda-kanban" className={gridLayoutClass}>
+                      {visibleBarbers.map((barber) => {
+                        const barberAppts = filteredAgenda.filter((a) => a.barberId === barber.id);
+                        const upcomingAppts = barberAppts.filter(
+                          (a) =>
+                            a.status === 'Aguardando' ||
+                            a.status === 'Confirmado' ||
+                            a.status === 'Em Atendimento'
+                        );
+                        const finishedAppts = barberAppts.filter(
+                          (a) => a.status === 'Concluído' || a.status === 'Cancelado'
+                        );
+
+                        const relevantAbsences = state.absences.filter((abs) => {
+                          if (abs.barberId !== 'all' && abs.barberId !== barber.id) return false;
+                          if (agendaDateFilter) {
+                            return (
+                              agendaDateFilter >= abs.startDate && agendaDateFilter <= abs.endDate
+                            );
+                          }
+                          return abs.endDate >= todayStr;
+                        });
+
+                        type KanbanEntry =
+                          | {
+                              kind: 'appt';
+                              sortKey: string;
+                              appt: AppointmentItem;
+                            }
+                          | {
+                              kind: 'absence';
+                              sortKey: string;
+                              absence: BarberAbsenceItem;
+                            };
+
+                        const activeTimeline: KanbanEntry[] = [
+                          ...upcomingAppts.map((appt) => ({
+                            kind: 'appt' as const,
+                            sortKey: `${appt.date}_${appt.time}_1`,
+                            appt,
+                          })),
+                          ...relevantAbsences.map((absence) => ({
+                            kind: 'absence' as const,
+                            sortKey: `${agendaDateFilter || absence.startDate}_${absence.startTime}_0`,
+                            absence,
+                          })),
+                        ].sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+                        const colWidthClass =
+                          visibleBarbers.length > 3 ? 'min-w-[300px] w-[320px] shrink-0' : 'w-full';
+
+                        return (
+                          <div
+                            key={barber.id}
+                            className={`card-surface rounded-2xl p-4 space-y-3 ${colWidthClass}`}
+                          >
+                            {/* Cabeçalho da Coluna do Profissional */}
+                            <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
+                              <div className="min-w-0">
+                                <h3 className="font-bold text-white text-base truncate">
+                                  {barber.name}
+                                </h3>
+                                <p className="text-xs text-gray-400 tabular-nums">
+                                  {upcomingAppts.length}{' '}
+                                  {upcomingAppts.length === 1 ? 'próximo' : 'próximos'}
+                                  {!barber.active && ' · Em folga'}
+                                  {relevantAbsences.length > 0 &&
+                                    ` · ${relevantAbsences.length} ausência(s)`}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setNewBookingDefaultBarberId(barber.id);
+                                  setNewBookingDefaultDate(agendaDateFilter || todayStr);
+                                  setShowNewBookingModal(true);
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-amber-500 text-white hover:text-black text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
+                              >
+                                <i className="fa-solid fa-plus mr-1" /> Encaixe
+                              </button>
+                            </div>
+
+                            {/* Cards em sequência cronológica (de cima para baixo = próximos) */}
+                            <div className="space-y-2.5">
+                              {activeTimeline.length === 0 && finishedAppts.length === 0 ? (
+                                <div className="py-8 px-3 rounded-xl border border-dashed border-white/10 text-center space-y-2">
+                                  <p className="text-xs text-gray-400">
+                                    Nenhum cliente na fila{' '}
+                                    {agendaDateFilter
+                                      ? `em ${agendaDateFilter.split('-').reverse().join('/')}`
+                                      : 'para os filtros atuais'}
+                                    .
+                                  </p>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setNewBookingDefaultBarberId(barber.id);
+                                      setNewBookingDefaultDate(agendaDateFilter || todayStr);
+                                      setShowNewBookingModal(true);
+                                    }}
+                                    className="text-xs text-amber-400 hover:underline font-medium cursor-pointer"
+                                  >
+                                    + Agendar horário
+                                  </button>
+                                </div>
+                              ) : (
+                                activeTimeline.map((entry) => {
+                                  if (entry.kind === 'absence') {
+                                    const abs = entry.absence;
+                                    const startBr = abs.startDate.split('-').reverse().join('/');
+                                    const endBr = abs.endDate.split('-').reverse().join('/');
+                                    const absDateLabel =
+                                      abs.startDate === abs.endDate
+                                        ? startBr
+                                        : `${startBr} a ${endBr}`;
+                                    const absTimeLabel =
+                                      abs.periodType === 'Dia Inteiro'
+                                        ? 'Dia inteiro (Bloqueado)'
+                                        : `${abs.startTime} às ${abs.endTime}`;
+
+                                    return (
+                                      <div
+                                        key={`abs_${abs.id}`}
+                                        aria-disabled="true"
+                                        className="rounded-xl p-3.5 bg-red-950/35 border border-dashed border-red-500/50 space-y-1.5 select-none cursor-not-allowed"
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="font-mono tabular-nums font-bold text-sm text-red-300">
+                                            {absTimeLabel}
+                                          </span>
+                                          <span className="text-[11px] font-bold uppercase tracking-wider text-red-400">
+                                            <i className="fa-solid fa-ban mr-1" /> Ausente
+                                          </span>
+                                        </div>
+                                        <p className="text-sm font-semibold text-white">
+                                          {abs.reason || 'Indisponível'}
+                                        </p>
+                                        <p className="text-[11px] text-red-300/80">
+                                          {!agendaDateFilter && `${absDateLabel} · `}
+                                          Horário bloqueado — não permite preenchimento
+                                        </p>
+                                      </div>
+                                    );
+                                  }
+
+                                  const a = entry.appt;
+                                  const isUnconfirmed = a.status === 'Aguardando';
+                                  const isInProgress = a.status === 'Em Atendimento';
+                                  const dateShort = a.date.split('-').reverse().slice(0, 2).join('/');
+
+                                  return (
+                                    <div
+                                      key={a.id}
+                                      className={`rounded-xl p-3.5 border transition space-y-2.5 ${
+                                        isUnconfirmed
+                                          ? 'bg-amber-500/15 border-amber-400/75'
+                                          : isInProgress
+                                            ? 'bg-sky-500/10 border-sky-400/50'
+                                            : 'bg-[#0B0C0E] border-white/12'
+                                      }`}
+                                    >
+                                      {/* Horário previsto de chegada + situação */}
+                                      <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-baseline gap-2">
+                                          <span
+                                            className={`font-mono tabular-nums font-bold text-base ${
+                                              isUnconfirmed ? 'text-amber-300' : 'text-amber-400'
+                                            }`}
+                                          >
+                                            {a.time}
+                                          </span>
+                                          {!agendaDateFilter && (
+                                            <span className="text-[11px] text-gray-400 tabular-nums">
+                                              {dateShort}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <span
+                                          className={`text-[11px] font-semibold ${
+                                            isUnconfirmed
+                                              ? 'text-amber-300'
+                                              : isInProgress
+                                                ? 'text-sky-300'
+                                                : 'text-sky-400'
+                                          }`}
+                                        >
+                                          {isUnconfirmed ? 'Não confirmado' : a.status}
+                                        </span>
+                                      </div>
+
+                                      {/* Nome do cliente + Tipo de corte */}
+                                      <div>
+                                        <h4 className="font-bold text-white text-sm leading-snug">
+                                          {a.clientName}
+                                        </h4>
+                                        <p className="text-xs text-gray-300 mt-0.5">
+                                          {a.serviceName}
+                                        </p>
+                                      </div>
+
+                                      {/* Ações rápidas */}
+                                      <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-white/10">
+                                        {isUnconfirmed ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => onUpdateApptStatus(a.id, 'Confirmado')}
+                                            className="flex-1 py-1.5 px-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-black text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                                          >
+                                            <i className="fa-solid fa-check-double mr-1" /> Confirmar
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => setCompletingAppointment(a)}
+                                            className="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-400 hover:text-black text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                                          >
+                                            <i className="fa-solid fa-check mr-1" /> Concluir
+                                          </button>
+                                        )}
+
+                                        {isUnconfirmed && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setCompletingAppointment(a)}
+                                            title="Finalizar atendimento"
+                                            className="py-1.5 px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-400 hover:text-black text-xs font-semibold transition cursor-pointer"
+                                          >
+                                            <i className="fa-solid fa-check" />
+                                          </button>
+                                        )}
+
+                                        <button
+                                          type="button"
+                                          onClick={() => onUpdateApptStatus(a.id, 'Cancelado')}
+                                          title="Cancelar horário"
+                                          className="py-1.5 px-2.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-red-400 hover:text-white text-xs font-semibold transition cursor-pointer"
+                                        >
+                                          <i className="fa-solid fa-xmark" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })
+                              )}
+
+                              {finishedAppts.length > 0 && (
+                                <div className="pt-2 border-t border-white/10 space-y-2">
+                                  <p className="text-[11px] text-gray-400 font-medium">
+                                    Finalizados / Cancelados ({finishedAppts.length})
+                                  </p>
+                                  {finishedAppts.map((a) => {
+                                    const isDone = a.status === 'Concluído';
+                                    const dateShort = a.date.split('-').reverse().slice(0, 2).join('/');
+                                    return (
+                                      <div
+                                        key={a.id}
+                                        className={`rounded-xl p-3 border space-y-1.5 ${
+                                          isDone
+                                            ? 'bg-emerald-500/5 border-emerald-500/20 opacity-80'
+                                            : 'bg-red-500/5 border-red-500/20 opacity-60'
+                                        }`}
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="font-mono tabular-nums font-bold text-xs text-gray-300">
+                                            {a.time}
+                                            {!agendaDateFilter ? ` · ${dateShort}` : ''}
+                                          </span>
+                                          <span
+                                            className={`text-[11px] font-semibold ${
+                                              isDone ? 'text-emerald-400' : 'text-red-400'
+                                            }`}
+                                          >
+                                            {a.status}
+                                          </span>
+                                        </div>
+                                        <div>
+                                          <p className="text-xs font-bold text-white truncate">
+                                            {a.clientName}
+                                          </p>
+                                          <p className="text-[11px] text-gray-400 truncate">
+                                            {a.serviceName}
+                                          </p>
+                                        </div>
+                                        {isDone && (
+                                          <div className="pt-1 flex justify-end">
+                                            <button
+                                              type="button"
+                                              onClick={() => onRevertAppointment(a.id)}
+                                              className="text-[11px] text-amber-400 hover:underline font-medium cursor-pointer"
+                                            >
+                                              <i className="fa-solid fa-rotate-left mr-1" /> Estornar
+                                            </button>
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()
+              ) : (
+                <div id="admin-agenda-list" className="space-y-3">
+                  {filteredAgenda.length > 0 ? (
+                    filteredAgenda.map((a) => renderAppointmentCard(a))
+                  ) : (
+                    <div className="card-surface rounded-2xl p-8 text-center text-sm text-gray-400">
+                      Nenhum agendamento encontrado para os filtros selecionados.
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -2694,10 +3109,18 @@ export function AdminPanel({
         appointments={state.appointments}
         absences={state.absences}
         hours={state.settings.hours}
-        onClose={() => setShowNewBookingModal(false)}
+        defaultBarberId={newBookingDefaultBarberId}
+        defaultDate={newBookingDefaultDate}
+        onClose={() => {
+          setShowNewBookingModal(false);
+          setNewBookingDefaultBarberId(undefined);
+          setNewBookingDefaultDate(undefined);
+        }}
         onSave={(data) => {
           onAddManualBooking(data);
           setShowNewBookingModal(false);
+          setNewBookingDefaultBarberId(undefined);
+          setNewBookingDefaultDate(undefined);
         }}
       />
 

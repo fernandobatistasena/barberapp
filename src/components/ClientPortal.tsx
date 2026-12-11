@@ -452,7 +452,7 @@ export function ClientPortal({
     : '';
 
   const activeUpcomingCount = mergedHistory.filter(
-    (h) => h.status === 'Confirmado' || h.status === 'Em Atendimento'
+    (h) => h.status === 'Aguardando' || h.status === 'Confirmado' || h.status === 'Em Atendimento'
   ).length;
 
   return (
@@ -665,15 +665,19 @@ export function ClientPortal({
                 {mergedHistory.map((item) => {
                   const dateBr = item.date.split('-').reverse().join('/');
                   const canCancel =
-                    item.status === 'Confirmado' || item.status === 'Em Atendimento';
+                    item.status === 'Aguardando' ||
+                    item.status === 'Confirmado' ||
+                    item.status === 'Em Atendimento';
                   const statusBadge =
                     item.status === 'Concluído'
                       ? 'bg-emerald-500/15 text-emerald-400'
                       : item.status === 'Cancelado'
                         ? 'bg-red-500/15 text-red-400'
-                        : item.status === 'Em Atendimento'
-                          ? 'bg-amber-500/15 text-amber-400'
-                          : 'bg-sky-500/15 text-sky-400';
+                        : item.status === 'Aguardando'
+                          ? 'bg-amber-500/15 text-amber-300'
+                          : item.status === 'Em Atendimento'
+                            ? 'bg-sky-500/15 text-sky-400'
+                            : 'bg-sky-500/15 text-sky-400';
 
                   return (
                     <div
@@ -693,7 +697,7 @@ export function ClientPortal({
                             <span
                               className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${statusBadge}`}
                             >
-                              {item.status}
+                              {item.status === 'Aguardando' ? 'Aguardando Confirmação' : item.status}
                             </span>
                           </div>
                           <p className="text-xs text-gray-400">
@@ -1050,10 +1054,10 @@ export function ClientPortal({
                 <div className="w-16 h-16 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-3xl mx-auto mb-4">
                   <i className="fa-solid fa-check" />
                 </div>
-                <h2 className="text-2xl font-bold text-white">Agendamento Confirmado!</h2>
+                <h2 className="text-2xl font-bold text-white">Agendamento Enviado!</h2>
                 <p className="text-sm text-gray-400 mt-2">
-                  Seu horário já está reservado na nossa agenda. Você pode consultá-lo ou cancelar a
-                  qualquer momento usando seu número de celular.
+                  Seu horário já está reservado e aguardando confirmação do profissional. Você pode
+                  consultá-lo ou cancelar a qualquer momento usando seu número de celular.
                 </p>
                 <div
                   id="success-details"

@@ -48,7 +48,12 @@ export interface ClientItem {
   lastVisit: string;
 }
 
-export type AppointmentStatus = 'Confirmado' | 'Em Atendimento' | 'Concluído' | 'Cancelado';
+export type AppointmentStatus =
+  | 'Aguardando'
+  | 'Confirmado'
+  | 'Em Atendimento'
+  | 'Concluído'
+  | 'Cancelado';
 export type PaymentMethod =
   | 'PIX'
   | 'Cartão Débito'

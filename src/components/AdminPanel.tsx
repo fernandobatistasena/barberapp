@@ -1262,7 +1262,10 @@ export function AdminPanel({
           {/* ABA: CLIENTES */}
           {activeTab === 'clientes' && (
             <div id="tab-clientes" className="admin-tab space-y-5 fade-in">
-              <div className="card-surface rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="card-surface rounded-2xl p-4">
+                <label htmlFor="client-search-input" className="block text-[11px] text-gray-400 mb-1">
+                  Buscar Cliente (Nome ou WhatsApp)
+                </label>
                 <div className="relative flex-1 min-w-[240px]">
                   <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-sm" />
                   <input
@@ -1660,40 +1663,58 @@ export function AdminPanel({
                   </div>
 
                   {/* Filtros */}
-                  <div className="card-surface rounded-2xl p-4 flex flex-wrap items-center gap-3">
-                    <div className="relative flex-1 min-w-[200px]">
-                      <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs" />
-                      <input
-                        type="text"
-                        value={entrySearch}
-                        onChange={(e) => setEntrySearch(e.target.value)}
-                        placeholder="Buscar lançamento por descrição, categoria ou conta..."
-                        className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl pl-9 pr-3 py-2 text-xs sm:text-sm text-white"
-                      />
+                  <div className="card-surface rounded-2xl p-4 flex flex-wrap items-end gap-3">
+                    <div className="flex-1 min-w-[200px]">
+                      <label htmlFor="entry-search-input" className="block text-[11px] text-gray-400 mb-1">
+                        Buscar Lançamento
+                      </label>
+                      <div className="relative">
+                        <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs" />
+                        <input
+                          id="entry-search-input"
+                          type="text"
+                          value={entrySearch}
+                          onChange={(e) => setEntrySearch(e.target.value)}
+                          placeholder="Descrição, categoria ou conta..."
+                          className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl pl-9 pr-3 py-2 text-xs sm:text-sm text-white"
+                        />
+                      </div>
                     </div>
-                    <select
-                      value={entryTypeFilter}
-                      onChange={(e) =>
-                        setEntryTypeFilter(e.target.value as 'all' | 'Entrada' | 'Saída')
-                      }
-                      className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
-                    >
-                      <option value="all">Entradas e Saídas</option>
-                      <option value="Entrada">Somente Entradas</option>
-                      <option value="Saída">Somente Saídas</option>
-                    </select>
-                    <select
-                      value={entryAccountFilter}
-                      onChange={(e) => setEntryAccountFilter(e.target.value)}
-                      className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
-                    >
-                      <option value="all">Todas as Contas</option>
-                      {state.bankAccounts.map((acc) => (
-                        <option key={acc.id} value={acc.id}>
-                          {acc.name}
-                        </option>
-                      ))}
-                    </select>
+                    <div>
+                      <label htmlFor="entry-type-filter" className="block text-[11px] text-gray-400 mb-1">
+                        Tipo de Movimentação
+                      </label>
+                      <select
+                        id="entry-type-filter"
+                        value={entryTypeFilter}
+                        onChange={(e) =>
+                          setEntryTypeFilter(e.target.value as 'all' | 'Entrada' | 'Saída')
+                        }
+                        className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
+                      >
+                        <option value="all">Entradas e Saídas</option>
+                        <option value="Entrada">Somente Entradas</option>
+                        <option value="Saída">Somente Saídas</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="entry-account-filter" className="block text-[11px] text-gray-400 mb-1">
+                        Conta Bancária
+                      </label>
+                      <select
+                        id="entry-account-filter"
+                        value={entryAccountFilter}
+                        onChange={(e) => setEntryAccountFilter(e.target.value)}
+                        className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
+                      >
+                        <option value="all">Todas as Contas</option>
+                        {state.bankAccounts.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
 
                   {/* Lista de Lançamentos */}
@@ -1873,40 +1894,58 @@ export function AdminPanel({
                   </div>
 
                   {/* Filtros de Contas a Pagar */}
-                  <div className="card-surface rounded-2xl p-4 flex flex-wrap items-center gap-3">
-                    <div className="relative flex-1 min-w-[200px]">
-                      <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs" />
-                      <input
-                        type="text"
-                        value={expenseSearch}
-                        onChange={(e) => setExpenseSearch(e.target.value)}
-                        placeholder="Buscar conta a pagar..."
-                        className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl pl-9 pr-3 py-2 text-xs sm:text-sm text-white"
-                      />
+                  <div className="card-surface rounded-2xl p-4 flex flex-wrap items-end gap-3">
+                    <div className="flex-1 min-w-[200px]">
+                      <label htmlFor="expense-search-input" className="block text-[11px] text-gray-400 mb-1">
+                        Buscar Conta a Pagar
+                      </label>
+                      <div className="relative">
+                        <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs" />
+                        <input
+                          id="expense-search-input"
+                          type="text"
+                          value={expenseSearch}
+                          onChange={(e) => setExpenseSearch(e.target.value)}
+                          placeholder="Descrição da conta a pagar..."
+                          className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl pl-9 pr-3 py-2 text-xs sm:text-sm text-white"
+                        />
+                      </div>
                     </div>
-                    <select
-                      value={expenseStatusFilter}
-                      onChange={(e) =>
-                        setExpenseStatusFilter(e.target.value as 'all' | 'Pendente' | 'Pago')
-                      }
-                      className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
-                    >
-                      <option value="all">Todos os Status</option>
-                      <option value="Pendente">Pendentes (A Pagar)</option>
-                      <option value="Pago">Pagas</option>
-                    </select>
-                    <select
-                      value={expenseCategoryFilter}
-                      onChange={(e) => setExpenseCategoryFilter(e.target.value)}
-                      className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
-                    >
-                      <option value="all">Todas as Categorias</option>
-                      {state.expenseCategories.map((cat) => (
-                        <option key={cat} value={cat}>
-                          {cat}
-                        </option>
-                      ))}
-                    </select>
+                    <div>
+                      <label htmlFor="expense-status-filter" className="block text-[11px] text-gray-400 mb-1">
+                        Status
+                      </label>
+                      <select
+                        id="expense-status-filter"
+                        value={expenseStatusFilter}
+                        onChange={(e) =>
+                          setExpenseStatusFilter(e.target.value as 'all' | 'Pendente' | 'Pago')
+                        }
+                        className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
+                      >
+                        <option value="all">Todos os Status</option>
+                        <option value="Pendente">Pendentes (A Pagar)</option>
+                        <option value="Pago">Pagas</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="expense-category-filter" className="block text-[11px] text-gray-400 mb-1">
+                        Categoria
+                      </label>
+                      <select
+                        id="expense-category-filter"
+                        value={expenseCategoryFilter}
+                        onChange={(e) => setExpenseCategoryFilter(e.target.value)}
+                        className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
+                      >
+                        <option value="all">Todas as Categorias</option>
+                        {state.expenseCategories.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
 
                   {/* Lista de Contas a Pagar */}
@@ -2469,67 +2508,75 @@ export function AdminPanel({
                           />
                           <span>{h.day}</span>
                         </label>
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="text-gray-400">Abre:</span>
-                          <input
-                            type="time"
-                            value={h.start}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setSettingsForm((prev) => ({
-                                ...prev,
-                                hours: prev.hours.map((item, i) =>
-                                  i === idx ? { ...item, start: val } : item
-                                ),
-                              }));
-                            }}
-                            className="bg-[#13151A] border border-white/15 rounded-lg px-2 py-1 text-white"
-                          />
-                          <span className="text-gray-400">Fecha:</span>
-                          <input
-                            type="time"
-                            value={h.end}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setSettingsForm((prev) => ({
-                                ...prev,
-                                hours: prev.hours.map((item, i) =>
-                                  i === idx ? { ...item, end: val } : item
-                                ),
-                              }));
-                            }}
-                            className="bg-[#13151A] border border-white/15 rounded-lg px-2 py-1 text-white"
-                          />
-                          <span className="text-gray-400 ml-2">Almoço:</span>
-                          <input
-                            type="time"
-                            value={h.lunchStart}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setSettingsForm((prev) => ({
-                                ...prev,
-                                hours: prev.hours.map((item, i) =>
-                                  i === idx ? { ...item, lunchStart: val } : item
-                                ),
-                              }));
-                            }}
-                            className="bg-[#13151A] border border-white/15 rounded-lg px-2 py-1 text-white"
-                          />
-                          <span className="text-gray-400">até</span>
-                          <input
-                            type="time"
-                            value={h.lunchEnd}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setSettingsForm((prev) => ({
-                                ...prev,
-                                hours: prev.hours.map((item, i) =>
-                                  i === idx ? { ...item, lunchEnd: val } : item
-                                ),
-                              }));
-                            }}
-                            className="bg-[#13151A] border border-white/15 rounded-lg px-2 py-1 text-white"
-                          />
+                        <div className="flex flex-wrap items-center gap-3 text-xs">
+                          <label className="flex flex-col gap-1 text-gray-400">
+                            <span className="text-[11px]">Abertura</span>
+                            <input
+                              type="time"
+                              value={h.start}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSettingsForm((prev) => ({
+                                  ...prev,
+                                  hours: prev.hours.map((item, i) =>
+                                    i === idx ? { ...item, start: val } : item
+                                  ),
+                                }));
+                              }}
+                              className="bg-[#13151A] border border-white/15 rounded-lg px-2 py-1 text-white"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-1 text-gray-400">
+                            <span className="text-[11px]">Fechamento</span>
+                            <input
+                              type="time"
+                              value={h.end}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSettingsForm((prev) => ({
+                                  ...prev,
+                                  hours: prev.hours.map((item, i) =>
+                                    i === idx ? { ...item, end: val } : item
+                                  ),
+                                }));
+                              }}
+                              className="bg-[#13151A] border border-white/15 rounded-lg px-2 py-1 text-white"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-1 text-gray-400">
+                            <span className="text-[11px]">Início Almoço</span>
+                            <input
+                              type="time"
+                              value={h.lunchStart}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSettingsForm((prev) => ({
+                                  ...prev,
+                                  hours: prev.hours.map((item, i) =>
+                                    i === idx ? { ...item, lunchStart: val } : item
+                                  ),
+                                }));
+                              }}
+                              className="bg-[#13151A] border border-white/15 rounded-lg px-2 py-1 text-white"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-1 text-gray-400">
+                            <span className="text-[11px]">Fim Almoço</span>
+                            <input
+                              type="time"
+                              value={h.lunchEnd}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSettingsForm((prev) => ({
+                                  ...prev,
+                                  hours: prev.hours.map((item, i) =>
+                                    i === idx ? { ...item, lunchEnd: val } : item
+                                  ),
+                                }));
+                              }}
+                              className="bg-[#13151A] border border-white/15 rounded-lg px-2 py-1 text-white"
+                            />
+                          </label>
                         </div>
                       </div>
                     ))}

@@ -205,67 +205,97 @@ export function NewBookingModal({
           </button>
         </div>
         <form onSubmit={handleSubmit} className="space-y-3">
-          <input
-            type="text"
-            id="mb-client-name"
-            required
-            value={clientName}
-            onChange={(e) => setClientName(e.target.value)}
-            placeholder="Nome do Cliente"
-            className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-          />
-          <input
-            type="tel"
-            id="mb-client-phone"
-            required
-            value={clientPhone}
-            onChange={(e) => setClientPhone(formatPhoneInput(e.target.value))}
-            placeholder="WhatsApp (38) 99999-9999"
-            className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-          />
-          <select
-            id="mb-service"
-            required
-            value={serviceId}
-            onChange={(e) => setServiceId(e.target.value)}
-            className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-          >
-            {services.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} ({s.duration} min) — {formatBRL(s.price)}
-              </option>
-            ))}
-          </select>
-          <select
-            id="mb-barber"
-            required
-            value={barberId}
-            onChange={(e) => setBarberId(e.target.value)}
-            className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-          >
-            {activeBarbers.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
+          <div>
+            <label htmlFor="mb-client-name" className="block text-xs text-gray-400 mb-1">
+              Nome do Cliente *
+            </label>
+            <input
+              type="text"
+              id="mb-client-name"
+              required
+              value={clientName}
+              onChange={(e) => setClientName(e.target.value)}
+              placeholder="Ex: Carlos Eduardo"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label htmlFor="mb-client-phone" className="block text-xs text-gray-400 mb-1">
+              Celular / WhatsApp *
+            </label>
+            <input
+              type="tel"
+              id="mb-client-phone"
+              required
+              value={clientPhone}
+              onChange={(e) => setClientPhone(formatPhoneInput(e.target.value))}
+              placeholder="(38) 99999-9999"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label htmlFor="mb-service" className="block text-xs text-gray-400 mb-1">
+              Serviço *
+            </label>
+            <select
+              id="mb-service"
+              required
+              value={serviceId}
+              onChange={(e) => setServiceId(e.target.value)}
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            >
+              {services.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.duration} min) — {formatBRL(s.price)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="mb-barber" className="block text-xs text-gray-400 mb-1">
+              Barbeiro *
+            </label>
+            <select
+              id="mb-barber"
+              required
+              value={barberId}
+              onChange={(e) => setBarberId(e.target.value)}
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            >
+              {activeBarbers.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="grid grid-cols-2 gap-3">
-            <input
-              type="date"
-              id="mb-date"
-              required
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-            />
-            <input
-              type="time"
-              id="mb-time"
-              required
-              value={time}
-              onChange={(e) => setTime(e.target.value)}
-              className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-            />
+            <div>
+              <label htmlFor="mb-date" className="block text-xs text-gray-400 mb-1">
+                Data *
+              </label>
+              <input
+                type="date"
+                id="mb-date"
+                required
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="mb-time" className="block text-xs text-gray-400 mb-1">
+                Horário *
+              </label>
+              <input
+                type="time"
+                id="mb-time"
+                required
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
           </div>
 
           {conflictInfo.warning && (
@@ -296,17 +326,22 @@ export function NewBookingModal({
             </div>
           )}
 
-          <select
-            id="mb-payment"
-            value={payment}
-            onChange={(e) => setPayment(e.target.value as PaymentMethod)}
-            className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-          >
-            <option value="PIX">PIX</option>
-            <option value="Cartão Débito">Cartão Débito</option>
-            <option value="Cartão Crédito">Cartão Crédito</option>
-            <option value="Dinheiro">Dinheiro</option>
-          </select>
+          <div>
+            <label htmlFor="mb-payment" className="block text-xs text-gray-400 mb-1">
+              Forma de Pagamento *
+            </label>
+            <select
+              id="mb-payment"
+              value={payment}
+              onChange={(e) => setPayment(e.target.value as PaymentMethod)}
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            >
+              <option value="PIX">PIX</option>
+              <option value="Cartão Débito">Cartão Débito</option>
+              <option value="Cartão Crédito">Cartão Crédito</option>
+              <option value="Dinheiro">Dinheiro</option>
+            </select>
+          </div>
           <button
             type="submit"
             className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
@@ -604,7 +639,7 @@ export function BankAccountModal({
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-gray-400 mb-1">Tipo</label>
+              <label className="block text-xs text-gray-400 mb-1">Tipo da Conta *</label>
               <select
                 value={type}
                 onChange={(e) => setType(e.target.value as BankAccountType)}
@@ -619,7 +654,7 @@ export function BankAccountModal({
             </div>
             <div>
               <label className="block text-xs text-gray-400 mb-1">
-                {editingAccount ? 'Saldo Atual (R$)' : 'Saldo Inicial (R$)'}
+                {editingAccount ? 'Saldo Atual (R$) *' : 'Saldo Inicial (R$) *'}
               </label>
               <input
                 type="number"
@@ -1192,44 +1227,64 @@ export function ServiceModal({
           </button>
         </div>
         <form onSubmit={handleSubmit} className="space-y-3">
-          <input
-            type="text"
-            id="srv-name"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Nome do Serviço (ex: Corte Degradê)"
-            className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-          />
-          <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="srv-name" className="block text-xs text-gray-400 mb-1">
+              Nome do Serviço *
+            </label>
             <input
-              type="number"
-              step="0.01"
-              id="srv-price"
+              type="text"
+              id="srv-name"
               required
-              value={price}
-              onChange={(e) => setPrice(e.target.value)}
-              placeholder="Preço (R$)"
-              className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-            />
-            <input
-              type="number"
-              id="srv-duration"
-              required
-              value={duration}
-              onChange={(e) => setDuration(e.target.value)}
-              placeholder="Duração (min)"
-              className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Ex: Corte Degradê"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
             />
           </div>
-          <input
-            type="text"
-            id="srv-desc"
-            value={desc}
-            onChange={(e) => setDesc(e.target.value)}
-            placeholder="Descrição breve"
-            className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-          />
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="srv-price" className="block text-xs text-gray-400 mb-1">
+                Preço (R$) *
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                id="srv-price"
+                required
+                value={price}
+                onChange={(e) => setPrice(e.target.value)}
+                placeholder="0,00"
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="srv-duration" className="block text-xs text-gray-400 mb-1">
+                Duração (minutos) *
+              </label>
+              <input
+                type="number"
+                id="srv-duration"
+                required
+                value={duration}
+                onChange={(e) => setDuration(e.target.value)}
+                placeholder="Ex: 45"
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="srv-desc" className="block text-xs text-gray-400 mb-1">
+              Descrição
+            </label>
+            <input
+              type="text"
+              id="srv-desc"
+              value={desc}
+              onChange={(e) => setDesc(e.target.value)}
+              placeholder="Ex: Corte com máquina, tesoura e finalização"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
           <button
             type="submit"
             className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
@@ -1301,26 +1356,38 @@ export function BarberModal({
           </button>
         </div>
         <form onSubmit={handleSubmit} className="space-y-3">
-          <input
-            type="text"
-            id="brb-name"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Nome do Profissional"
-            className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-          />
-          <input
-            type="text"
-            id="brb-role"
-            required
-            value={role}
-            onChange={(e) => setRole(e.target.value)}
-            placeholder="Especialidade (ex: Mestre Barbeiro)"
-            className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-          />
           <div>
-            <label className="block text-xs text-gray-400 mb-1">Comissão (%)</label>
+            <label htmlFor="brb-name" className="block text-xs text-gray-400 mb-1">
+              Nome do Profissional *
+            </label>
+            <input
+              type="text"
+              id="brb-name"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Ex: Felipe Sena"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label htmlFor="brb-role" className="block text-xs text-gray-400 mb-1">
+              Especialidade / Cargo *
+            </label>
+            <input
+              type="text"
+              id="brb-role"
+              required
+              value={role}
+              onChange={(e) => setRole(e.target.value)}
+              placeholder="Ex: Mestre Barbeiro"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label htmlFor="brb-commission" className="block text-xs text-gray-400 mb-1">
+              Comissão (%) *
+            </label>
             <input
               type="number"
               id="brb-commission"
@@ -1406,19 +1473,24 @@ export function DeleteBarberModal({
             <p id="del-barber-pending-text" className="text-xs text-amber-300 font-semibold">
               Este profissional possui {pendingCount} agendamento(s) futuro(s). O que deseja fazer?
             </p>
-            <select
-              id="del-barber-reassign"
-              value={reassignAction}
-              onChange={(e) => setReassignAction(e.target.value)}
-              className="w-full bg-[#0B0C0E] border border-white/15 rounded-lg px-3 py-2 text-xs text-white"
-            >
-              {otherActiveBarbers.map((o) => (
-                <option key={o.id} value={o.id}>
-                  Reatribuir para: {o.name}
-                </option>
-              ))}
-              <option value="cancel">Cancelar agendamentos futuros</option>
-            </select>
+            <div>
+              <label htmlFor="del-barber-reassign" className="block text-[11px] text-amber-200 mb-1">
+                Ação para os agendamentos futuros *
+              </label>
+              <select
+                id="del-barber-reassign"
+                value={reassignAction}
+                onChange={(e) => setReassignAction(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-lg px-3 py-2 text-xs text-white"
+              >
+                {otherActiveBarbers.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    Reatribuir para: {o.name}
+                  </option>
+                ))}
+                <option value="cancel">Cancelar agendamentos futuros</option>
+              </select>
+            </div>
           </div>
         )}
         <div className="flex justify-end gap-2 pt-2">
@@ -1762,21 +1834,26 @@ export function ExpenseCategoriesManagerModal({
           </button>
         </div>
 
-        <form onSubmit={handleAdd} className="flex gap-2">
-          <input
-            type="text"
-            required
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder={`Nova categoria de ${activeKind.toLowerCase()}...`}
-            className="flex-1 bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2 text-sm text-white"
-          />
-          <button
-            type="submit"
-            className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs cursor-pointer shrink-0"
-          >
-            <i className="fa-solid fa-plus mr-1" /> Incluir
-          </button>
+        <form onSubmit={handleAdd} className="space-y-1">
+          <label className="block text-xs text-gray-400">
+            Nome da Nova Categoria ({activeKind}) *
+          </label>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              required
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder={`Ex: ${activeKind === 'Receita' ? 'Pacote Mensal' : 'Material de Limpeza'}`}
+              className="flex-1 bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2 text-sm text-white"
+            />
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs cursor-pointer shrink-0"
+            >
+              <i className="fa-solid fa-plus mr-1" /> Incluir
+            </button>
+          </div>
         </form>
 
         <div className="max-h-64 overflow-y-auto space-y-2 pr-1">
@@ -1788,28 +1865,33 @@ export function ExpenseCategoriesManagerModal({
                 className="p-2.5 rounded-xl bg-[#0B0C0E] border border-white/10 flex items-center justify-between gap-2"
               >
                 {isEditing ? (
-                  <div className="flex-1 flex items-center gap-2">
-                    <input
-                      type="text"
-                      autoFocus
-                      value={editingValue}
-                      onChange={(e) => setEditingValue(e.target.value)}
-                      className="flex-1 bg-[#13151A] border border-amber-500/50 rounded-lg px-2.5 py-1.5 text-xs text-white"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleConfirmEdit(cat)}
-                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-400 text-xs font-bold cursor-pointer"
-                    >
-                      <i className="fa-solid fa-check" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditingTarget(null)}
-                      className="px-2.5 py-1.5 rounded-lg bg-white/10 text-gray-300 text-xs cursor-pointer"
-                    >
-                      <i className="fa-solid fa-xmark" />
-                    </button>
+                  <div className="flex-1 space-y-1">
+                    <label className="block text-[11px] text-amber-300">
+                      Nome da Categoria *
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        autoFocus
+                        value={editingValue}
+                        onChange={(e) => setEditingValue(e.target.value)}
+                        className="flex-1 bg-[#13151A] border border-amber-500/50 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmEdit(cat)}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-400 text-xs font-bold cursor-pointer"
+                      >
+                        <i className="fa-solid fa-check" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingTarget(null)}
+                        className="px-2.5 py-1.5 rounded-lg bg-white/10 text-gray-300 text-xs cursor-pointer"
+                      >
+                        <i className="fa-solid fa-xmark" />
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <>
@@ -2004,29 +2086,32 @@ export function FinancialEntryModal({
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
           {/* Tipo: Entrada ou Saída */}
-          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#0B0C0E] border border-white/10">
-            <button
-              type="button"
-              onClick={() => handleChangeType('Entrada')}
-              className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                type === 'Entrada'
-                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                  : 'text-gray-400 hover:text-white'
-              }`}
-            >
-              <i className="fa-solid fa-arrow-down" /> Entrada (Receita)
-            </button>
-            <button
-              type="button"
-              onClick={() => handleChangeType('Saída')}
-              className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                type === 'Saída'
-                  ? 'bg-red-500/20 text-red-400 border border-red-500/40'
-                  : 'text-gray-400 hover:text-white'
-              }`}
-            >
-              <i className="fa-solid fa-arrow-up" /> Saída (Despesa)
-            </button>
+          <div>
+            <label className="block text-xs text-gray-400 mb-1.5">Tipo de Lançamento *</label>
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#0B0C0E] border border-white/10">
+              <button
+                type="button"
+                onClick={() => handleChangeType('Entrada')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  type === 'Entrada'
+                    ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                    : 'text-gray-400 hover:text-white'
+                }`}
+              >
+                <i className="fa-solid fa-arrow-down" /> Entrada (Receita)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeType('Saída')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  type === 'Saída'
+                    ? 'bg-red-500/20 text-red-400 border border-red-500/40'
+                    : 'text-gray-400 hover:text-white'
+                }`}
+              >
+                <i className="fa-solid fa-arrow-up" /> Saída (Despesa)
+              </button>
+            </div>
           </div>
 
           <div>

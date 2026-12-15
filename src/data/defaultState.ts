@@ -2,6 +2,12 @@ import { AppState, BankAccountItem, ExpenseItem } from '../types/barber';
 
 export const STORAGE_KEY = 'fsena_barber_app_v2';
 export const AUTH_KEY = 'fsena_admin_auth';
+export const INDIVIDUAL_TENANT_ID = 'individual';
+
+export function getTenantStorageKey(tenantId: string): string {
+  if (!tenantId || tenantId === INDIVIDUAL_TENANT_ID) return STORAGE_KEY;
+  return `${STORAGE_KEY}__${tenantId}`;
+}
 
 export function getTodayStr(): string {
   return new Date().toISOString().split('T')[0];
@@ -210,10 +216,59 @@ export function createDefaultState(): AppState {
   };
 }
 
-export function loadAppState(): AppState {
-  const defaults = createDefaultState();
+export function createCompanyStarterState(
+  companyName = 'Nova Barbearia',
+  ownerName = ''
+): AppState {
+  const base = createDefaultState();
+  return {
+    ...base,
+    settings: {
+      ...base.settings,
+      name: companyName.trim() || 'Nova Barbearia',
+      slogan: 'Agendamento online e gestão completa',
+      phone: '',
+      logo: '',
+      cep: '',
+      street: '',
+      number: '',
+      neighborhood: '',
+      city: '',
+      state: '',
+      mapsUrl: '',
+    },
+    barbers: [
+      {
+        id: 'b1',
+        name: ownerName.trim() || 'Barbeiro Principal',
+        role: 'Profissional',
+        commission: 50,
+        active: true,
+      },
+    ],
+    clients: [],
+    appointments: [],
+    absences: [],
+    bankAccounts: [
+      {
+        id: 'bk1',
+        name: 'Caixa da Barbearia',
+        type: 'Dinheiro / Caixa',
+        balance: 0,
+      },
+    ],
+    expenses: [],
+    financialEntries: [],
+  };
+}
+
+export function loadAppState(tenantId: string = INDIVIDUAL_TENANT_ID): AppState {
+  const defaults =
+    tenantId === INDIVIDUAL_TENANT_ID
+      ? createDefaultState()
+      : createCompanyStarterState();
   try {
-    const saved = safeStorage.get(STORAGE_KEY);
+    const saved = safeStorage.get(getTenantStorageKey(tenantId));
     if (saved) {
       const parsed = JSON.parse(saved) as Partial<AppState>;
       return {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { serverTimestamp } from 'firebase/firestore';
 import {
+  AccessSessionInfo,
   AppState,
   AppointmentItem,
   AppointmentStatus,
@@ -10,6 +11,9 @@ import {
   BarberItem,
   CategoryKind,
   ClientItem,
+  CompanyAccessUser,
+  CompanyItem,
+  CompanyUserRole,
   ExpenseItem,
   FinancialEntryItem,
   PaymentMethod,
@@ -20,17 +24,18 @@ import {
 import {
   AUTH_KEY,
   formatBRL,
+  getTenantStorageKey,
+  INDIVIDUAL_TENANT_ID,
   loadAppState,
   normalizePhoneDigits,
   roundCurrency,
   safeSession,
   safeStorage,
-  STORAGE_KEY,
 } from './data/defaultState';
 import {
   auth,
-  checkIsFirebaseAdmin,
   getSlotDocId,
+  resolveFirebaseAccess,
   signInWithGoogleAdmin,
   signOutFirebase,
 } from './firebase';
@@ -40,11 +45,15 @@ import {
   checkCloudInitialized,
   ClientHistoryItem,
   commitOperationsInBatches,
+  createIsolatedCompanyInCloud,
+  deleteAccessUserFromCloud,
+  deleteCompanyFromCloud,
   deleteSingleDoc,
   getClientHistoryPath,
   isValidPhoneKey,
   PublicBookingDoc,
   PublicCancellationDoc,
+  sanitizeFirestoreId,
   seedCloudFromState,
   serializeAbsence,
   serializeAppointment,
@@ -58,9 +67,13 @@ import {
   serializeShopPrivate,
   serializeShopPublic,
   submitPublicBookingToCloud,
+  subscribeAccessUsers,
   subscribeAdminCloudData,
+  subscribeCompanies,
   subscribePublicCloudData,
   syncBusySlot,
+  tenantDocPath,
+  upsertAccessUserInCloud,
   writeSingleDoc,
 } from './services/firestoreSync';
 import { ToastContainer } from './components/ToastContainer';
@@ -68,8 +81,32 @@ import { ClientPortal } from './components/ClientPortal';
 import { LoginModal } from './components/LoginModal';
 import { AdminPanel } from './components/AdminPanel';
 
+const ACTIVE_TENANT_SESSION_KEY = 'fsena_active_tenant_id';
+
+function resolveInitialTenantId(): string {
+  try {
+    const param = new URLSearchParams(window.location.search).get('empresa')?.trim();
+    if (param && /^[a-zA-Z0-9_-]{2,128}$/.test(param)) {
+      return param;
+    }
+  } catch {
+    // ignore URL errors
+  }
+  const saved = safeSession.get(ACTIVE_TENANT_SESSION_KEY);
+  if (saved && (saved === INDIVIDUAL_TENANT_ID || /^[a-zA-Z0-9_-]{2,128}$/.test(saved))) {
+    return saved;
+  }
+  return INDIVIDUAL_TENANT_ID;
+}
+
 export default function App() {
-  const [state, setState] = useState<AppState>(() => loadAppState());
+  const [activeTenantId, setActiveTenantId] = useState<string>(() => resolveInitialTenantId());
+  const activeTenantIdRef = useRef<string>(activeTenantId);
+  useEffect(() => {
+    activeTenantIdRef.current = activeTenantId;
+  }, [activeTenantId]);
+
+  const [state, setState] = useState<AppState>(() => loadAppState(activeTenantId));
   const stateRef = useRef<AppState>(state);
   useEffect(() => {
     stateRef.current = state;
@@ -79,6 +116,7 @@ export default function App() {
     () => safeSession.get(AUTH_KEY) === 'true' || safeStorage.get(AUTH_KEY) === 'true'
   );
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [accessProfile, setAccessProfile] = useState<AccessSessionInfo | null>(null);
   const [isCloudAdmin, setIsCloudAdmin] = useState<boolean>(false);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [cloudInitialized, setCloudInitialized] = useState<boolean>(false);
@@ -86,6 +124,9 @@ export default function App() {
   useEffect(() => {
     cloudInitializedRef.current = cloudInitialized;
   }, [cloudInitialized]);
+
+  const [companies, setCompanies] = useState<CompanyItem[]>([]);
+  const [accessUsers, setAccessUsers] = useState<CompanyAccessUser[]>([]);
 
   const [busySlots, setBusySlots] = useState<BusySlotItem[]>([]);
   const [viewMode, setViewMode] = useState<'client' | 'admin'>('client');
@@ -106,89 +147,145 @@ export default function App() {
     setState((prev) => {
       const next = updater(prev);
       stateRef.current = next;
-      safeStorage.set(STORAGE_KEY, JSON.stringify(next));
+      safeStorage.set(getTenantStorageKey(activeTenantIdRef.current), JSON.stringify(next));
       return next;
     });
+  }, []);
+
+  const applyActiveTenant = useCallback((nextTenantId: string) => {
+    const normalized =
+      !nextTenantId || nextTenantId === INDIVIDUAL_TENANT_ID
+        ? INDIVIDUAL_TENANT_ID
+        : sanitizeFirestoreId(nextTenantId, 'emp');
+    if (normalized === activeTenantIdRef.current) return;
+    processingBookingIdsRef.current.clear();
+    processingCancellationIdsRef.current.clear();
+    setBusySlots([]);
+    setCloudInitialized(false);
+    cloudInitializedRef.current = false;
+    activeTenantIdRef.current = normalized;
+    setActiveTenantId(normalized);
+    safeSession.set(ACTIVE_TENANT_SESSION_KEY, normalized);
+    const nextState = loadAppState(normalized);
+    stateRef.current = nextState;
+    setState(nextState);
   }, []);
 
   useEffect(() => {
     document.title = `${state.settings.name} — Agendamento & Gestão`;
   }, [state.settings.name]);
 
-  // Listen to Firebase Auth session
+  // Listen to Firebase Auth session & resolve role/company access
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
         try {
-          const allowed = await checkIsFirebaseAdmin(user);
-          setIsCloudAdmin(allowed);
-          if (allowed) {
+          const access = await resolveFirebaseAccess(user);
+          if (access) {
+            setAccessProfile(access);
+            setIsCloudAdmin(true);
             setIsAuthenticated(true);
             safeSession.set(AUTH_KEY, 'true');
+            if (access.role !== 'master') {
+              applyActiveTenant(access.companyId);
+            }
+          } else {
+            setAccessProfile(null);
+            setIsCloudAdmin(false);
           }
         } catch {
+          setAccessProfile(null);
           setIsCloudAdmin(false);
         }
       } else {
+        setAccessProfile(null);
         setIsCloudAdmin(false);
       }
       setAuthReady(true);
     });
     return unsub;
-  }, []);
+  }, [applyActiveTenant]);
+
+  // Subscribe to companies & Gmail access list based on current user role
+  useEffect(() => {
+    if (!authReady || !isCloudAdmin || !accessProfile) {
+      setCompanies([]);
+      setAccessUsers([]);
+      return;
+    }
+    const unsubCompanies = subscribeCompanies(
+      accessProfile.role,
+      accessProfile.companyId,
+      setCompanies
+    );
+    const unsubUsers = subscribeAccessUsers(
+      accessProfile.role,
+      accessProfile.companyId,
+      setAccessUsers
+    );
+    return () => {
+      unsubCompanies();
+      unsubUsers();
+    };
+  }, [authReady, isCloudAdmin, accessProfile]);
 
   // Public cloud listeners (shop info, services, active barbers for clients, busy slots)
   useEffect(() => {
     if (!authReady) return;
-    const unsub = subscribePublicCloudData({
-      onShopPublic: (publicData, initialized) => {
-        setCloudInitialized(initialized);
-        cloudInitializedRef.current = initialized;
-        if (initialized && publicData) {
-          updateState((prev) => ({
-            ...prev,
-            settings: {
-              ...prev.settings,
-              ...publicData,
-            },
-          }));
-        }
+    const tenantId = activeTenantId;
+    const unsub = subscribePublicCloudData(
+      {
+        onShopPublic: (publicData, initialized) => {
+          setCloudInitialized(initialized);
+          cloudInitializedRef.current = initialized;
+          if (initialized && publicData) {
+            updateState((prev) => ({
+              ...prev,
+              settings: {
+                ...prev.settings,
+                ...publicData,
+              },
+            }));
+          }
+        },
+        onServices: (services) => {
+          if (cloudInitializedRef.current || services.length > 0) {
+            updateState((prev) => ({ ...prev, services }));
+          }
+        },
+        onBarbers: (activeBarbers) => {
+          if (!isCloudAdmin && (cloudInitializedRef.current || activeBarbers.length > 0)) {
+            updateState((prev) => ({ ...prev, barbers: activeBarbers }));
+          }
+        },
+        onAbsences: (absences) => {
+          if (!isCloudAdmin && (cloudInitializedRef.current || absences.length > 0)) {
+            updateState((prev) => ({ ...prev, absences }));
+          }
+        },
+        onBusySlots: (slots) => {
+          setBusySlots(slots);
+        },
       },
-      onServices: (services) => {
-        if (cloudInitializedRef.current || services.length > 0) {
-          updateState((prev) => ({ ...prev, services }));
-        }
-      },
-      onBarbers: (activeBarbers) => {
-        if (!isCloudAdmin && (cloudInitializedRef.current || activeBarbers.length > 0)) {
-          updateState((prev) => ({ ...prev, barbers: activeBarbers }));
-        }
-      },
-      onAbsences: (absences) => {
-        if (!isCloudAdmin && (cloudInitializedRef.current || absences.length > 0)) {
-          updateState((prev) => ({ ...prev, absences }));
-        }
-      },
-      onBusySlots: (slots) => {
-        setBusySlots(slots);
-      },
-    });
+      tenantId
+    );
     return unsub;
-  }, [authReady, isCloudAdmin, updateState]);
+  }, [authReady, isCloudAdmin, activeTenantId, updateState]);
 
-  // Admin cloud bootstrap + full real-time sync
+  // Admin cloud bootstrap + full real-time sync scoped to activeTenantId
   useEffect(() => {
     if (!authReady || !isCloudAdmin) return;
+    const tenantId = activeTenantId;
     let cancelled = false;
     let unsubAdmin: (() => void) | undefined;
 
     const startAdminSync = async () => {
       try {
-        const initialized = await checkCloudInitialized();
+        const initialized = await checkCloudInitialized(tenantId);
         if (cancelled) return;
         if (!initialized) {
-          await seedCloudFromState(stateRef.current);
+          await seedCloudFromState(stateRef.current, tenantId);
           if (cancelled) return;
           setCloudInitialized(true);
           cloudInitializedRef.current = true;
@@ -200,199 +297,208 @@ export default function App() {
 
       if (cancelled) return;
 
-      unsubAdmin = subscribeAdminCloudData({
-        onShopPrivate: (priv) => {
-          updateState((prev) => ({
-            ...prev,
-            settings: {
-              ...prev.settings,
-              adminUser: priv.adminUser || prev.settings.adminUser,
-              adminPass: priv.adminPass || prev.settings.adminPass,
-            },
-            expenseCategories:
-              priv.expenseCategories.length > 0
-                ? priv.expenseCategories
-                : prev.expenseCategories,
-            incomeCategories:
-              priv.incomeCategories.length > 0
-                ? priv.incomeCategories
-                : prev.incomeCategories,
-          }));
-        },
-        onAllBarbers: (barbers) => {
-          if (cloudInitializedRef.current || barbers.length > 0) {
-            updateState((prev) => ({ ...prev, barbers }));
-          }
-        },
-        onAbsences: (absences) => {
-          if (cloudInitializedRef.current || absences.length > 0) {
-            updateState((prev) => ({ ...prev, absences }));
-          }
-        },
-        onClients: (clients) => {
-          if (cloudInitializedRef.current || clients.length > 0) {
-            updateState((prev) => ({ ...prev, clients }));
-          }
-        },
-        onAppointments: (appointments) => {
-          if (cloudInitializedRef.current || appointments.length > 0) {
-            updateState((prev) => ({ ...prev, appointments }));
-          }
-        },
-        onBankAccounts: (bankAccounts) => {
-          if (cloudInitializedRef.current || bankAccounts.length > 0) {
-            updateState((prev) => ({ ...prev, bankAccounts }));
-          }
-        },
-        onExpenses: (expenses) => {
-          if (cloudInitializedRef.current || expenses.length > 0) {
-            updateState((prev) => ({ ...prev, expenses }));
-          }
-        },
-        onFinancialEntries: (financialEntries) => {
-          if (cloudInitializedRef.current || financialEntries.length > 0) {
-            updateState((prev) => ({ ...prev, financialEntries }));
-          }
-        },
-        onPublicBookings: (bookings: PublicBookingDoc[]) => {
-          const pending = bookings.filter(
-            (b) => !processingBookingIdsRef.current.has(b.id)
-          );
-          if (pending.length === 0) return;
-
-          const ops: Parameters<typeof commitOperationsInBatches>[0] = [];
-          const workingClients = [...stateRef.current.clients];
-          const serviceDurationMap = new Map(
-            stateRef.current.services.map((s) => [s.id, s.duration])
-          );
-
-          pending.forEach((b) => {
-            processingBookingIdsRef.current.add(b.id);
-            const cleanPhone = b.clientPhone.replace(/\D/g, '');
-            const existingIdx = workingClients.findIndex(
-              (c) => c.phone.replace(/\D/g, '') === cleanPhone
-            );
-            let clientObj: ClientItem;
-            if (existingIdx >= 0) {
-              clientObj = {
-                ...workingClients[existingIdx],
-                name: b.clientName,
-                visits: workingClients[existingIdx].visits + 1,
-                lastVisit: b.date,
-              };
-              workingClients[existingIdx] = clientObj;
-            } else {
-              clientObj = {
-                id: 'c_' + b.id,
-                name: b.clientName,
-                phone: b.clientPhone,
-                visits: 1,
-                lastVisit: b.date,
-              };
-              workingClients.push(clientObj);
+      unsubAdmin = subscribeAdminCloudData(
+        {
+          onShopPrivate: (priv) => {
+            updateState((prev) => ({
+              ...prev,
+              settings: {
+                ...prev.settings,
+                adminUser: priv.adminUser || prev.settings.adminUser,
+                adminPass: priv.adminPass || prev.settings.adminPass,
+              },
+              expenseCategories:
+                priv.expenseCategories.length > 0
+                  ? priv.expenseCategories
+                  : prev.expenseCategories,
+              incomeCategories:
+                priv.incomeCategories.length > 0
+                  ? priv.incomeCategories
+                  : prev.incomeCategories,
+            }));
+          },
+          onAllBarbers: (barbers) => {
+            if (cloudInitializedRef.current || barbers.length > 0) {
+              updateState((prev) => ({ ...prev, barbers }));
             }
+          },
+          onAbsences: (absences) => {
+            if (cloudInitializedRef.current || absences.length > 0) {
+              updateState((prev) => ({ ...prev, absences }));
+            }
+          },
+          onClients: (clients) => {
+            if (cloudInitializedRef.current || clients.length > 0) {
+              updateState((prev) => ({ ...prev, clients }));
+            }
+          },
+          onAppointments: (appointments) => {
+            if (cloudInitializedRef.current || appointments.length > 0) {
+              updateState((prev) => ({ ...prev, appointments }));
+            }
+          },
+          onBankAccounts: (bankAccounts) => {
+            if (cloudInitializedRef.current || bankAccounts.length > 0) {
+              updateState((prev) => ({ ...prev, bankAccounts }));
+            }
+          },
+          onExpenses: (expenses) => {
+            if (cloudInitializedRef.current || expenses.length > 0) {
+              updateState((prev) => ({ ...prev, expenses }));
+            }
+          },
+          onFinancialEntries: (financialEntries) => {
+            if (cloudInitializedRef.current || financialEntries.length > 0) {
+              updateState((prev) => ({ ...prev, financialEntries }));
+            }
+          },
+          onPublicBookings: (bookings: PublicBookingDoc[]) => {
+            const pending = bookings.filter(
+              (b) => !processingBookingIdsRef.current.has(b.id)
+            );
+            if (pending.length === 0) return;
 
-            const apptObj: AppointmentItem = {
-              id: b.id,
-              clientId: clientObj.id,
-              clientName: b.clientName,
-              clientPhone: b.clientPhone,
-              serviceId: b.serviceId,
-              serviceName: b.serviceName,
-              price: b.price,
-              duration: b.duration ?? serviceDurationMap.get(b.serviceId) ?? 30,
-              barberId: b.barberId,
-              barberName: b.barberName,
-              date: b.date,
-              time: b.time,
-              notes: b.notes,
-              status: 'Aguardando',
-              payment: 'PIX',
-            };
+            const ops: Parameters<typeof commitOperationsInBatches>[0] = [];
+            const workingClients = [...stateRef.current.clients];
+            const serviceDurationMap = new Map(
+              stateRef.current.services.map((s) => [s.id, s.duration])
+            );
 
-            ops.push({
-              type: 'set',
-              path: `clients/${clientObj.id}`,
-              data: serializeClient(clientObj),
-            });
-            ops.push({
-              type: 'set',
-              path: `appointments/${apptObj.id}`,
-              data: serializeAppointment(apptObj),
-            });
-            const historyPath = getClientHistoryPath(apptObj.clientPhone, apptObj.id);
-            if (historyPath) {
+            pending.forEach((b) => {
+              processingBookingIdsRef.current.add(b.id);
+              const cleanPhone = b.clientPhone.replace(/\D/g, '');
+              const existingIdx = workingClients.findIndex(
+                (c) => c.phone.replace(/\D/g, '') === cleanPhone
+              );
+              let clientObj: ClientItem;
+              if (existingIdx >= 0) {
+                clientObj = {
+                  ...workingClients[existingIdx],
+                  name: b.clientName,
+                  visits: workingClients[existingIdx].visits + 1,
+                  lastVisit: b.date,
+                };
+                workingClients[existingIdx] = clientObj;
+              } else {
+                clientObj = {
+                  id: 'c_' + b.id,
+                  name: b.clientName,
+                  phone: b.clientPhone,
+                  visits: 1,
+                  lastVisit: b.date,
+                };
+                workingClients.push(clientObj);
+              }
+
+              const apptObj: AppointmentItem = {
+                id: b.id,
+                clientId: clientObj.id,
+                clientName: b.clientName,
+                clientPhone: b.clientPhone,
+                serviceId: b.serviceId,
+                serviceName: b.serviceName,
+                price: b.price,
+                duration: b.duration ?? serviceDurationMap.get(b.serviceId) ?? 30,
+                barberId: b.barberId,
+                barberName: b.barberName,
+                date: b.date,
+                time: b.time,
+                notes: b.notes,
+                status: 'Aguardando',
+                payment: 'PIX',
+              };
+
               ops.push({
                 type: 'set',
-                path: historyPath,
-                data: serializeClientHistoryAppt(apptObj),
+                path: tenantDocPath(tenantId, `clients/${clientObj.id}`),
+                data: serializeClient(clientObj),
               });
-            }
-            ops.push({
-              type: 'delete',
-              path: `public_bookings/${b.id}`,
-            });
-          });
-
-          void commitOperationsInBatches(ops)
-            .then(() => {
-              if (pending.length === 1) {
-                showToast(`Novo agendamento online de ${pending[0].clientName}!`);
-              } else {
-                showToast(`${pending.length} novos agendamentos online sincronizados!`);
-              }
-            })
-            .catch((err) => {
-              pending.forEach((b) => processingBookingIdsRef.current.delete(b.id));
-              console.error('Erro ao processar agendamentos online:', err);
-            });
-        },
-        onPublicCancellations: (cancellations: PublicCancellationDoc[]) => {
-          const pending = cancellations.filter(
-            (c) => !processingCancellationIdsRef.current.has(c.id)
-          );
-          if (pending.length === 0) return;
-
-          const ops: Parameters<typeof commitOperationsInBatches>[0] = [];
-          const cancelledNames: string[] = [];
-
-          pending.forEach((c) => {
-            processingCancellationIdsRef.current.add(c.id);
-            const targetAppt = stateRef.current.appointments.find((a) => a.id === c.id);
-            if (targetAppt) {
-              if (targetAppt.status !== 'Cancelado' && targetAppt.status !== 'Concluído') {
-                const updatedAppt: AppointmentItem = {
-                  ...targetAppt,
-                  status: 'Cancelado',
-                };
+              ops.push({
+                type: 'set',
+                path: tenantDocPath(tenantId, `appointments/${apptObj.id}`),
+                data: serializeAppointment(apptObj),
+              });
+              const historyPath = getClientHistoryPath(apptObj.clientPhone, apptObj.id, tenantId);
+              if (historyPath) {
                 ops.push({
                   type: 'set',
-                  path: `appointments/${updatedAppt.id}`,
-                  data: serializeAppointment(updatedAppt),
+                  path: historyPath,
+                  data: serializeClientHistoryAppt(apptObj),
                 });
-                cancelledNames.push(targetAppt.clientName);
               }
-            }
-            if (c.slotId) {
-              ops.push({ type: 'delete', path: `busy_slots/${c.slotId}` });
-            }
-            ops.push({ type: 'delete', path: `public_cancellations/${c.id}` });
-          });
-
-          void commitOperationsInBatches(ops)
-            .then(() => {
-              if (cancelledNames.length === 1) {
-                showToast(`${cancelledNames[0]} cancelou o agendamento online.`);
-              } else if (cancelledNames.length > 1) {
-                showToast(`${cancelledNames.length} agendamentos cancelados online.`);
-              }
-            })
-            .catch((err) => {
-              pending.forEach((c) => processingCancellationIdsRef.current.delete(c.id));
-              console.error('Erro ao processar cancelamentos online:', err);
+              ops.push({
+                type: 'delete',
+                path: tenantDocPath(tenantId, `public_bookings/${b.id}`),
+              });
             });
+
+            void commitOperationsInBatches(ops)
+              .then(() => {
+                if (pending.length === 1) {
+                  showToast(`Novo agendamento online de ${pending[0].clientName}!`);
+                } else {
+                  showToast(`${pending.length} novos agendamentos online sincronizados!`);
+                }
+              })
+              .catch((err) => {
+                pending.forEach((b) => processingBookingIdsRef.current.delete(b.id));
+                console.error('Erro ao processar agendamentos online:', err);
+              });
+          },
+          onPublicCancellations: (cancellations: PublicCancellationDoc[]) => {
+            const pending = cancellations.filter(
+              (c) => !processingCancellationIdsRef.current.has(c.id)
+            );
+            if (pending.length === 0) return;
+
+            const ops: Parameters<typeof commitOperationsInBatches>[0] = [];
+            const cancelledNames: string[] = [];
+
+            pending.forEach((c) => {
+              processingCancellationIdsRef.current.add(c.id);
+              const targetAppt = stateRef.current.appointments.find((a) => a.id === c.id);
+              if (targetAppt) {
+                if (targetAppt.status !== 'Cancelado' && targetAppt.status !== 'Concluído') {
+                  const updatedAppt: AppointmentItem = {
+                    ...targetAppt,
+                    status: 'Cancelado',
+                  };
+                  ops.push({
+                    type: 'set',
+                    path: tenantDocPath(tenantId, `appointments/${updatedAppt.id}`),
+                    data: serializeAppointment(updatedAppt),
+                  });
+                  cancelledNames.push(targetAppt.clientName);
+                }
+              }
+              if (c.slotId) {
+                ops.push({
+                  type: 'delete',
+                  path: tenantDocPath(tenantId, `busy_slots/${c.slotId}`),
+                });
+              }
+              ops.push({
+                type: 'delete',
+                path: tenantDocPath(tenantId, `public_cancellations/${c.id}`),
+              });
+            });
+
+            void commitOperationsInBatches(ops)
+              .then(() => {
+                if (cancelledNames.length === 1) {
+                  showToast(`${cancelledNames[0]} cancelou o agendamento online.`);
+                } else if (cancelledNames.length > 1) {
+                  showToast(`${cancelledNames.length} agendamentos cancelados online.`);
+                }
+              })
+              .catch((err) => {
+                pending.forEach((c) => processingCancellationIdsRef.current.delete(c.id));
+                console.error('Erro ao processar cancelamentos online:', err);
+              });
+          },
         },
-      });
+        tenantId
+      );
     };
 
     void startAdminSync();
@@ -401,7 +507,7 @@ export default function App() {
       cancelled = true;
       if (unsubAdmin) unsubAdmin();
     };
-  }, [authReady, isCloudAdmin, showToast, updateState]);
+  }, [authReady, isCloudAdmin, activeTenantId, showToast, updateState]);
 
   const handleRequestBarberArea = () => {
     if (isAuthenticated) {
@@ -414,17 +520,21 @@ export default function App() {
   const handleGoogleLogin = async (): Promise<{ ok: boolean; error?: string }> => {
     try {
       const user = await signInWithGoogleAdmin();
-      const allowed = await checkIsFirebaseAdmin(user);
-      if (!allowed) {
+      const access = await resolveFirebaseAccess(user);
+      if (!access) {
         await signOutFirebase();
         return {
           ok: false,
-          error: `A conta ${user.email || ''} não tem permissão de administração nesta barbearia.`,
+          error: `A conta ${user.email || ''} não tem permissão de acesso em nenhuma empresa cadastrada.`,
         };
       }
       setFirebaseUser(user);
+      setAccessProfile(access);
       setIsCloudAdmin(true);
       setIsAuthenticated(true);
+      if (access.role !== 'master') {
+        applyActiveTenant(access.companyId);
+      }
       safeSession.set(AUTH_KEY, 'true');
       safeStorage.set(AUTH_KEY, 'true');
       setLoginModalOpen(false);
@@ -450,12 +560,112 @@ export default function App() {
   const handleForcePushLocalToCloud = async () => {
     if (!isCloudAdmin) return;
     try {
-      await seedCloudFromState(stateRef.current);
+      await seedCloudFromState(stateRef.current, activeTenantIdRef.current);
       setCloudInitialized(true);
       cloudInitializedRef.current = true;
       showToast('Todos os dados deste dispositivo foram enviados para a nuvem!');
     } catch {
       showToast('Falha ao enviar dados para a nuvem.', 'error');
+    }
+  };
+
+  const handleSwitchTenant = (nextTenantId: string) => {
+    if (accessProfile?.role !== 'master') {
+      showToast('Apenas o Proprietário Master pode alternar entre empresas.', 'error');
+      return;
+    }
+    applyActiveTenant(nextTenantId);
+    const label =
+      nextTenantId === INDIVIDUAL_TENANT_ID
+        ? 'Meu Ambiente Pessoal (Master)'
+        : companies.find((c) => c.id === nextTenantId)?.name || 'Empresa selecionada';
+    showToast(`Ambiente alterado para: ${label}`);
+  };
+
+  const handleCreateCompany = async (params: {
+    name: string;
+    ownerEmail?: string;
+    ownerName?: string;
+  }): Promise<boolean> => {
+    if (accessProfile?.role !== 'master') {
+      showToast('Apenas o Proprietário Master pode criar novas empresas.', 'error');
+      return false;
+    }
+    try {
+      const created = await createIsolatedCompanyInCloud({
+        ...params,
+        createdByEmail: accessProfile.email,
+      });
+      showToast(`Empresa "${created.name}" criada com banco isolado na nuvem!`);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao criar empresa.', 'error');
+      return false;
+    }
+  };
+
+  const handleDeleteCompany = async (companyId: string): Promise<void> => {
+    if (accessProfile?.role !== 'master') {
+      showToast('Apenas o Proprietário Master pode excluir empresas.', 'error');
+      return;
+    }
+    try {
+      if (activeTenantIdRef.current === companyId) {
+        applyActiveTenant(INDIVIDUAL_TENANT_ID);
+      }
+      await deleteCompanyFromCloud(companyId, accessUsers);
+      showToast('Empresa e seu banco de dados isolado foram removidos.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao remover empresa.', 'error');
+    }
+  };
+
+  const handleSaveAccessUser = async (params: {
+    email: string;
+    name: string;
+    companyId: string;
+    role: CompanyUserRole;
+  }): Promise<boolean> => {
+    if (!accessProfile || accessProfile.role === 'secundario') {
+      showToast('Você não tem permissão para liberar acessos.', 'error');
+      return false;
+    }
+    const targetCompanyId =
+      accessProfile.role === 'master' ? params.companyId : accessProfile.companyId;
+    const targetRole: CompanyUserRole =
+      accessProfile.role === 'master' ? params.role : 'secundario';
+    const targetCompanyName =
+      targetCompanyId === INDIVIDUAL_TENANT_ID
+        ? 'Individual'
+        : companies.find((c) => c.id === targetCompanyId)?.name || accessProfile.companyName;
+
+    try {
+      await upsertAccessUserInCloud({
+        email: params.email,
+        name: params.name,
+        companyId: targetCompanyId,
+        companyName: targetCompanyName,
+        role: targetRole,
+        createdByEmail: accessProfile.email,
+      });
+      showToast(`Acesso liberado para ${params.email.trim().toLowerCase()}!`);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao liberar acesso.', 'error');
+      return false;
+    }
+  };
+
+  const handleDeleteAccessUser = async (email: string): Promise<void> => {
+    if (!accessProfile || accessProfile.role === 'secundario') {
+      showToast('Você não tem permissão para remover acessos.', 'error');
+      return;
+    }
+    try {
+      await deleteAccessUserFromCloud(email);
+      showToast(`Acesso removido para ${email}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao remover acesso.', 'error');
     }
   };
 
@@ -473,6 +683,7 @@ export default function App() {
   const handleLogout = () => {
     setIsAuthenticated(false);
     setIsCloudAdmin(false);
+    setAccessProfile(null);
     safeSession.remove(AUTH_KEY);
     safeStorage.remove(AUTH_KEY);
     setViewMode('client');
@@ -548,21 +759,22 @@ export default function App() {
     });
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       const slotId = getSlotDocId(params.barber.id, params.date, params.time);
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [
         {
           type: 'set',
-          path: `clients/${nextClientObj.id}`,
+          path: tenantDocPath(tenantId, `clients/${nextClientObj.id}`),
           data: serializeClient(nextClientObj),
         },
         {
           type: 'set',
-          path: `appointments/${newAppt.id}`,
+          path: tenantDocPath(tenantId, `appointments/${newAppt.id}`),
           data: serializeAppointment(newAppt),
         },
         {
           type: 'set',
-          path: `busy_slots/${slotId}`,
+          path: tenantDocPath(tenantId, `busy_slots/${slotId}`),
           data: {
             barberId: params.barber.id,
             date: params.date,
@@ -574,7 +786,7 @@ export default function App() {
           },
         },
       ];
-      const historyPath = getClientHistoryPath(params.clientPhone, newAppt.id);
+      const historyPath = getClientHistoryPath(params.clientPhone, newAppt.id, tenantId);
       if (historyPath) {
         ops.push({
           type: 'set',
@@ -593,6 +805,7 @@ export default function App() {
         barber: params.barber,
         date: params.date,
         time: params.time,
+        tenantId: activeTenantIdRef.current,
       }).catch(() => {
         showToast(
           'Esse horário acabou de ser reservado por outro cliente. Escolha outro horário.',
@@ -624,17 +837,19 @@ export default function App() {
         ''
     ).slice(0, 15);
 
+    const tenantId = activeTenantIdRef.current;
+
     if (isCloudAdmin) {
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [];
       if (updatedLocalAppt) {
         ops.push({
           type: 'set',
-          path: `appointments/${updatedLocalAppt.id}`,
+          path: tenantDocPath(tenantId, `appointments/${updatedLocalAppt.id}`),
           data: serializeAppointment(updatedLocalAppt),
         });
       }
       if (isValidPhoneKey(phoneDigits)) {
-        const historyPath = getClientHistoryPath(phoneDigits, appt.id);
+        const historyPath = getClientHistoryPath(phoneDigits, appt.id, tenantId);
         if (historyPath) {
           ops.push({
             type: 'set',
@@ -663,7 +878,15 @@ export default function App() {
         }
       }
       await commitOperationsInBatches(ops);
-      await syncBusySlot(appt.barberId, appt.date, appt.time, 'Cancelado');
+      await syncBusySlot(
+        appt.barberId,
+        appt.date,
+        appt.time,
+        'Cancelado',
+        undefined,
+        undefined,
+        tenantId
+      );
     } else if (cloudInitializedRef.current && isValidPhoneKey(phoneDigits)) {
       await cancelClientBookingInCloud({
         apptId: appt.id,
@@ -671,6 +894,7 @@ export default function App() {
         barberId: appt.barberId,
         date: appt.date,
         time: appt.time,
+        tenantId,
       });
     }
 
@@ -720,14 +944,15 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [
         {
           type: 'set',
-          path: `appointments/${updatedAppt.id}`,
+          path: tenantDocPath(tenantId, `appointments/${updatedAppt.id}`),
           data: serializeAppointment(updatedAppt),
         },
       ];
-      const historyPath = getClientHistoryPath(updatedAppt.clientPhone, updatedAppt.id);
+      const historyPath = getClientHistoryPath(updatedAppt.clientPhone, updatedAppt.id, tenantId);
       if (historyPath) {
         ops.push({
           type: 'set',
@@ -738,7 +963,7 @@ export default function App() {
       if (nextBank) {
         ops.push({
           type: 'set',
-          path: `bank_accounts/${nextBank.id}`,
+          path: tenantDocPath(tenantId, `bank_accounts/${nextBank.id}`),
           data: serializeBankAccount(nextBank),
         });
       }
@@ -749,7 +974,8 @@ export default function App() {
         updatedAppt.time,
         status,
         apptDuration,
-        updatedAppt.id
+        updatedAppt.id,
+        tenantId
       );
     }
 
@@ -800,14 +1026,15 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [
         {
           type: 'set',
-          path: `appointments/${updatedAppt.id}`,
+          path: tenantDocPath(tenantId, `appointments/${updatedAppt.id}`),
           data: serializeAppointment(updatedAppt),
         },
       ];
-      const historyPath = getClientHistoryPath(updatedAppt.clientPhone, updatedAppt.id);
+      const historyPath = getClientHistoryPath(updatedAppt.clientPhone, updatedAppt.id, tenantId);
       if (historyPath) {
         ops.push({
           type: 'set',
@@ -818,7 +1045,7 @@ export default function App() {
       if (nextBank) {
         ops.push({
           type: 'set',
-          path: `bank_accounts/${nextBank.id}`,
+          path: tenantDocPath(tenantId, `bank_accounts/${nextBank.id}`),
           data: serializeBankAccount(nextBank),
         });
       }
@@ -829,7 +1056,8 @@ export default function App() {
         updatedAppt.time,
         'Confirmado',
         apptDuration,
-        updatedAppt.id
+        updatedAppt.id,
+        tenantId
       );
     }
 
@@ -884,19 +1112,20 @@ export default function App() {
     });
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [
         {
           type: 'set',
-          path: `appointments/${updatedAppt.id}`,
+          path: tenantDocPath(tenantId, `appointments/${updatedAppt.id}`),
           data: serializeAppointment(updatedAppt),
         },
         {
           type: 'set',
-          path: `bank_accounts/${nextBank.id}`,
+          path: tenantDocPath(tenantId, `bank_accounts/${nextBank.id}`),
           data: serializeBankAccount(nextBank),
         },
       ];
-      const historyPath = getClientHistoryPath(updatedAppt.clientPhone, updatedAppt.id);
+      const historyPath = getClientHistoryPath(updatedAppt.clientPhone, updatedAppt.id, tenantId);
       if (historyPath) {
         ops.push({
           type: 'set',
@@ -911,7 +1140,8 @@ export default function App() {
         updatedAppt.time,
         'Concluído',
         apptDuration,
-        updatedAppt.id
+        updatedAppt.id,
+        tenantId
       );
     }
 
@@ -987,19 +1217,20 @@ export default function App() {
     });
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [
         {
           type: 'set',
-          path: `clients/${nextClient.id}`,
+          path: tenantDocPath(tenantId, `clients/${nextClient.id}`),
           data: serializeClient(nextClient),
         },
         {
           type: 'set',
-          path: `appointments/${newAppt.id}`,
+          path: tenantDocPath(tenantId, `appointments/${newAppt.id}`),
           data: serializeAppointment(newAppt),
         },
       ];
-      const historyPath = getClientHistoryPath(newAppt.clientPhone, newAppt.id);
+      const historyPath = getClientHistoryPath(newAppt.clientPhone, newAppt.id, tenantId);
       if (historyPath) {
         ops.push({
           type: 'set',
@@ -1014,7 +1245,8 @@ export default function App() {
         newAppt.time,
         initialStatus,
         newAppt.duration,
-        newAppt.id
+        newAppt.id,
+        tenantId
       );
     }
 
@@ -1030,7 +1262,10 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
-      void writeSingleDoc(`services/${service.id}`, serializeService(service));
+      void writeSingleDoc(
+        tenantDocPath(activeTenantIdRef.current, `services/${service.id}`),
+        serializeService(service)
+      );
     }
 
     showToast('Serviço salvo!');
@@ -1043,7 +1278,7 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
-      void deleteSingleDoc(`services/${id}`);
+      void deleteSingleDoc(tenantDocPath(activeTenantIdRef.current, `services/${id}`));
     }
 
     showToast('Serviço removido.');
@@ -1060,7 +1295,10 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
-      void writeSingleDoc(`barbers/${updated.id}`, serializeBarber(updated));
+      void writeSingleDoc(
+        tenantDocPath(activeTenantIdRef.current, `barbers/${updated.id}`),
+        serializeBarber(updated)
+      );
     }
   };
 
@@ -1091,7 +1329,10 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
-      void writeSingleDoc(`barbers/${barberObj.id}`, serializeBarber(barberObj));
+      void writeSingleDoc(
+        tenantDocPath(activeTenantIdRef.current, `barbers/${barberObj.id}`),
+        serializeBarber(barberObj)
+      );
     }
 
     showToast('Profissional salvo com sucesso!');
@@ -1134,19 +1375,20 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [
-        { type: 'delete', path: `barbers/${barberId}` },
+        { type: 'delete', path: tenantDocPath(tenantId, `barbers/${barberId}`) },
       ];
       removedAbsences.forEach((abs) => {
-        ops.push({ type: 'delete', path: `barber_absences/${abs.id}` });
+        ops.push({ type: 'delete', path: tenantDocPath(tenantId, `barber_absences/${abs.id}`) });
       });
       changedAppointments.forEach((a) => {
         ops.push({
           type: 'set',
-          path: `appointments/${a.id}`,
+          path: tenantDocPath(tenantId, `appointments/${a.id}`),
           data: serializeAppointment(a),
         });
-        const historyPath = getClientHistoryPath(a.clientPhone, a.id);
+        const historyPath = getClientHistoryPath(a.clientPhone, a.id, tenantId);
         if (historyPath) {
           ops.push({
             type: 'set',
@@ -1157,7 +1399,7 @@ export default function App() {
       });
       cancelledSlots.forEach((a) => {
         const slotId = getSlotDocId(barberId, a.date, a.time);
-        ops.push({ type: 'delete', path: `busy_slots/${slotId}` });
+        ops.push({ type: 'delete', path: tenantDocPath(tenantId, `busy_slots/${slotId}`) });
       });
       void commitOperationsInBatches(ops);
     }
@@ -1174,7 +1416,10 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
-      void writeSingleDoc(`barber_absences/${absence.id}`, serializeAbsence(absence));
+      void writeSingleDoc(
+        tenantDocPath(activeTenantIdRef.current, `barber_absences/${absence.id}`),
+        serializeAbsence(absence)
+      );
     }
 
     showToast(
@@ -1189,7 +1434,7 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
-      void deleteSingleDoc(`barber_absences/${id}`);
+      void deleteSingleDoc(tenantDocPath(activeTenantIdRef.current, `barber_absences/${id}`));
     }
 
     showToast('Ausência removida e horários liberados.');
@@ -1260,21 +1505,22 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [
-        { type: 'delete', path: `clients/${clientId}` },
+        { type: 'delete', path: tenantDocPath(tenantId, `clients/${clientId}`) },
       ];
       updatedBankAccounts.forEach((bk) => {
         ops.push({
           type: 'set',
-          path: `bank_accounts/${bk.id}`,
+          path: tenantDocPath(tenantId, `bank_accounts/${bk.id}`),
           data: serializeBankAccount(bk),
         });
       });
       deletedAppointments.forEach((a) => {
-        ops.push({ type: 'delete', path: `appointments/${a.id}` });
+        ops.push({ type: 'delete', path: tenantDocPath(tenantId, `appointments/${a.id}`) });
         const slotId = getSlotDocId(a.barberId, a.date, a.time);
-        ops.push({ type: 'delete', path: `busy_slots/${slotId}` });
-        const historyPath = getClientHistoryPath(a.clientPhone, a.id);
+        ops.push({ type: 'delete', path: tenantDocPath(tenantId, `busy_slots/${slotId}`) });
+        const historyPath = getClientHistoryPath(a.clientPhone, a.id, tenantId);
         if (historyPath) {
           ops.push({ type: 'delete', path: historyPath });
         }
@@ -1282,10 +1528,10 @@ export default function App() {
       updatedAppointments.forEach((a) => {
         ops.push({
           type: 'set',
-          path: `appointments/${a.id}`,
+          path: tenantDocPath(tenantId, `appointments/${a.id}`),
           data: serializeAppointment(a),
         });
-        const historyPath = getClientHistoryPath(a.clientPhone, a.id);
+        const historyPath = getClientHistoryPath(a.clientPhone, a.id, tenantId);
         if (historyPath) {
           ops.push({
             type: 'set',
@@ -1295,7 +1541,7 @@ export default function App() {
         }
         if (a.status === 'Cancelado') {
           const slotId = getSlotDocId(a.barberId, a.date, a.time);
-          ops.push({ type: 'delete', path: `busy_slots/${slotId}` });
+          ops.push({ type: 'delete', path: tenantDocPath(tenantId, `busy_slots/${slotId}`) });
         }
       });
       void commitOperationsInBatches(ops);
@@ -1330,10 +1576,11 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [
         {
           type: 'set',
-          path: `bank_accounts/${account.id}`,
+          path: tenantDocPath(tenantId, `bank_accounts/${account.id}`),
           data: serializeBankAccount(account),
         },
       ];
@@ -1342,7 +1589,7 @@ export default function App() {
           if (a.bankAccountId === account.id && a.bankAccountName !== account.name) {
             ops.push({
               type: 'set',
-              path: `appointments/${a.id}`,
+              path: tenantDocPath(tenantId, `appointments/${a.id}`),
               data: serializeAppointment({ ...a, bankAccountName: account.name }),
             });
           }
@@ -1351,7 +1598,7 @@ export default function App() {
           if (e.bankAccountId === account.id && e.bankAccountName !== account.name) {
             ops.push({
               type: 'set',
-              path: `expenses/${e.id}`,
+              path: tenantDocPath(tenantId, `expenses/${e.id}`),
               data: serializeExpense({ ...e, bankAccountName: account.name }),
             });
           }
@@ -1360,7 +1607,7 @@ export default function App() {
           if (f.bankAccountId === account.id && f.bankAccountName !== account.name) {
             ops.push({
               type: 'set',
-              path: `financial_entries/${f.id}`,
+              path: tenantDocPath(tenantId, `financial_entries/${f.id}`),
               data: serializeFinancialEntry({ ...f, bankAccountName: account.name }),
             });
           }
@@ -1379,7 +1626,7 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
-      void deleteSingleDoc(`bank_accounts/${id}`);
+      void deleteSingleDoc(tenantDocPath(activeTenantIdRef.current, `bank_accounts/${id}`));
     }
 
     showToast('Conta bancária removida.');
@@ -1431,18 +1678,19 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [];
       if (data.isEdit) {
         ops.push({
           type: 'set',
-          path: `expenses/${firstExpense.id}`,
+          path: tenantDocPath(tenantId, `expenses/${firstExpense.id}`),
           data: serializeExpense(firstExpense),
         });
       } else {
         data.expenses.forEach((exp) => {
           ops.push({
             type: 'set',
-            path: `expenses/${exp.id}`,
+            path: tenantDocPath(tenantId, `expenses/${exp.id}`),
             data: serializeExpense(exp),
           });
         });
@@ -1450,7 +1698,7 @@ export default function App() {
       updatedBanks.forEach((bk) => {
         ops.push({
           type: 'set',
-          path: `bank_accounts/${bk.id}`,
+          path: tenantDocPath(tenantId, `bank_accounts/${bk.id}`),
           data: serializeBankAccount(bk),
         });
       });
@@ -1498,15 +1746,16 @@ export default function App() {
     });
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       void commitOperationsInBatches([
         {
           type: 'set',
-          path: `expenses/${updatedExp.id}`,
+          path: tenantDocPath(tenantId, `expenses/${updatedExp.id}`),
           data: serializeExpense(updatedExp),
         },
         {
           type: 'set',
-          path: `bank_accounts/${nextBank.id}`,
+          path: tenantDocPath(tenantId, `bank_accounts/${nextBank.id}`),
           data: serializeBankAccount(nextBank),
         },
       ]);
@@ -1551,17 +1800,18 @@ export default function App() {
     });
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [
         {
           type: 'set',
-          path: `expenses/${updatedExp.id}`,
+          path: tenantDocPath(tenantId, `expenses/${updatedExp.id}`),
           data: serializeExpense(updatedExp),
         },
       ];
       if (nextBank) {
         ops.push({
           type: 'set',
-          path: `bank_accounts/${nextBank.id}`,
+          path: tenantDocPath(tenantId, `bank_accounts/${nextBank.id}`),
           data: serializeBankAccount(nextBank),
         });
       }
@@ -1602,13 +1852,14 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [
-        { type: 'delete', path: `expenses/${id}` },
+        { type: 'delete', path: tenantDocPath(tenantId, `expenses/${id}`) },
       ];
       if (nextBank) {
         ops.push({
           type: 'set',
-          path: `bank_accounts/${nextBank.id}`,
+          path: tenantDocPath(tenantId, `bank_accounts/${nextBank.id}`),
           data: serializeBankAccount(nextBank),
         });
       }
@@ -1662,17 +1913,18 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [
         {
           type: 'set',
-          path: `financial_entries/${entry.id}`,
+          path: tenantDocPath(tenantId, `financial_entries/${entry.id}`),
           data: serializeFinancialEntry(entry),
         },
       ];
       updatedBanks.forEach((bk) => {
         ops.push({
           type: 'set',
-          path: `bank_accounts/${bk.id}`,
+          path: tenantDocPath(tenantId, `bank_accounts/${bk.id}`),
           data: serializeBankAccount(bk),
         });
       });
@@ -1717,13 +1969,14 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [
-        { type: 'delete', path: `financial_entries/${id}` },
+        { type: 'delete', path: tenantDocPath(tenantId, `financial_entries/${id}`) },
       ];
       if (nextBank) {
         ops.push({
           type: 'set',
-          path: `bank_accounts/${nextBank.id}`,
+          path: tenantDocPath(tenantId, `bank_accounts/${nextBank.id}`),
           data: serializeBankAccount(nextBank),
         });
       }
@@ -1766,7 +2019,7 @@ export default function App() {
 
     if (isCloudAdmin) {
       void writeSingleDoc(
-        'shop_private/config',
+        tenantDocPath(activeTenantIdRef.current, 'shop_private/config'),
         serializeShopPrivate(current.settings, nextExpense, nextIncome)
       );
     }
@@ -1817,10 +2070,11 @@ export default function App() {
     }));
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       const ops: Parameters<typeof commitOperationsInBatches>[0] = [
         {
           type: 'set',
-          path: 'shop_private/config',
+          path: tenantDocPath(tenantId, 'shop_private/config'),
           data: serializeShopPrivate(current.settings, nextExpense, nextIncome),
         },
       ];
@@ -1829,7 +2083,7 @@ export default function App() {
           if (e.category === oldName) {
             ops.push({
               type: 'set',
-              path: `expenses/${e.id}`,
+              path: tenantDocPath(tenantId, `expenses/${e.id}`),
               data: serializeExpense({ ...e, category: trimmed }),
             });
           }
@@ -1842,7 +2096,7 @@ export default function App() {
         if (matchesKind && f.category === oldName) {
           ops.push({
             type: 'set',
-            path: `financial_entries/${f.id}`,
+            path: tenantDocPath(tenantId, `financial_entries/${f.id}`),
             data: serializeFinancialEntry({ ...f, category: trimmed }),
           });
         }
@@ -1882,7 +2136,7 @@ export default function App() {
 
     if (isCloudAdmin) {
       void writeSingleDoc(
-        'shop_private/config',
+        tenantDocPath(activeTenantIdRef.current, 'shop_private/config'),
         serializeShopPrivate(current.settings, nextExpense, nextIncome)
       );
     }
@@ -1895,15 +2149,16 @@ export default function App() {
     updateState((prev) => ({ ...prev, settings }));
 
     if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
       void commitOperationsInBatches([
         {
           type: 'set',
-          path: 'shop_public/info',
+          path: tenantDocPath(tenantId, 'shop_public/info'),
           data: serializeShopPublic(settings),
         },
         {
           type: 'set',
-          path: 'shop_private/config',
+          path: tenantDocPath(tenantId, 'shop_private/config'),
           data: serializeShopPrivate(
             settings,
             current.expenseCategories,
@@ -1923,6 +2178,7 @@ export default function App() {
       {viewMode === 'client' ? (
         <ClientPortal
           state={state}
+          tenantId={activeTenantId}
           busySlots={busySlots}
           onRequestBarberArea={handleRequestBarberArea}
           onConfirmBooking={handleClientBooking}
@@ -1962,6 +2218,15 @@ export default function App() {
           isCloudConnected={isCloudAdmin}
           onConnectGoogleCloud={handleConnectGoogleCloud}
           onForcePushLocalToCloud={handleForcePushLocalToCloud}
+          accessProfile={accessProfile}
+          activeTenantId={activeTenantId}
+          companies={companies}
+          accessUsers={accessUsers}
+          onSwitchTenant={handleSwitchTenant}
+          onCreateCompany={handleCreateCompany}
+          onDeleteCompany={handleDeleteCompany}
+          onSaveAccessUser={handleSaveAccessUser}
+          onDeleteAccessUser={handleDeleteAccessUser}
         />
       )}
 

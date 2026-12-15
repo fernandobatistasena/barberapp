@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -13,7 +14,13 @@ import {
   writeBatch,
   Unsubscribe,
 } from 'firebase/firestore';
-import { db, getSlotDocId, handleFirestoreError, OperationType } from '../firebase';
+import {
+  db,
+  getSlotDocId,
+  handleFirestoreError,
+  OperationType,
+  OWNER_ADMIN_EMAIL,
+} from '../firebase';
 import {
   AbsencePeriodType,
   AppState,
@@ -23,13 +30,24 @@ import {
   BarberAbsenceItem,
   BarberItem,
   ClientItem,
+  CompanyAccessUser,
+  CompanyItem,
+  CompanyUserRole,
   ExpenseItem,
   FinancialEntryItem,
   PaymentMethod,
   ServiceItem,
   ShopSettings,
+  UserAccessRole,
 } from '../types/barber';
-import { normalizePhoneDigits, roundCurrency } from '../data/defaultState';
+import {
+  createCompanyStarterState,
+  getTenantStorageKey,
+  INDIVIDUAL_TENANT_ID,
+  normalizePhoneDigits,
+  roundCurrency,
+  safeStorage,
+} from '../data/defaultState';
 
 export interface BusySlotItem {
   id: string;
@@ -79,6 +97,8 @@ export interface ClientHistoryItem {
 }
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+const VALID_EMAIL_REGEX = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+
 export function sanitizeFirestoreId(rawId: string, prefix = 'id'): string {
   const cleaned = String(rawId || '')
     .replace(/[^a-zA-Z0-9_-]/g, '_')
@@ -89,6 +109,34 @@ export function sanitizeFirestoreId(rawId: string, prefix = 'id'): string {
 
 export function isValidPhoneKey(phoneDigits: string): boolean {
   return /^[0-9]{8,15}$/.test(phoneDigits);
+}
+
+export function isValidEmailAddress(email: string): boolean {
+  const lower = String(email || '').trim().toLowerCase();
+  return lower.length >= 5 && lower.length <= 160 && VALID_EMAIL_REGEX.test(lower);
+}
+
+export function getTenantPrefix(tenantId?: string): string {
+  if (!tenantId || tenantId === INDIVIDUAL_TENANT_ID) return '';
+  return `companies/${sanitizeFirestoreId(tenantId, 'emp')}/`;
+}
+
+export function tenantDocPath(tenantId: string | undefined, relativePath: string): string {
+  return `${getTenantPrefix(tenantId)}${relativePath}`;
+}
+
+function tenantCollectionRef(tenantId: string | undefined, colName: string) {
+  if (!tenantId || tenantId === INDIVIDUAL_TENANT_ID) {
+    return collection(db, colName);
+  }
+  return collection(db, 'companies', sanitizeFirestoreId(tenantId, 'emp'), colName);
+}
+
+function tenantDocRef(tenantId: string | undefined, colName: string, docId: string) {
+  if (!tenantId || tenantId === INDIVIDUAL_TENANT_ID) {
+    return doc(db, colName, docId);
+  }
+  return doc(db, 'companies', sanitizeFirestoreId(tenantId, 'emp'), colName, docId);
 }
 
 function clampStr(val: string | undefined, max: number): string {
@@ -259,11 +307,15 @@ export function serializeClientHistoryAppt(a: AppointmentItem) {
   return docData;
 }
 
-export function getClientHistoryPath(phone: string, apptId: string): string | null {
+export function getClientHistoryPath(
+  phone: string,
+  apptId: string,
+  tenantId: string = INDIVIDUAL_TENANT_ID
+): string | null {
   const digits = normalizePhoneDigits(phone).slice(0, 15);
   if (!isValidPhoneKey(digits)) return null;
   const safeId = sanitizeFirestoreId(apptId, 'a');
-  return `client_histories/${digits}/appointments/${safeId}`;
+  return tenantDocPath(tenantId, `client_histories/${digits}/appointments/${safeId}`);
 }
 
 export function serializeBankAccount(bk: BankAccountItem) {
@@ -354,28 +406,34 @@ export async function commitOperationsInBatches(ops: BatchOp[]): Promise<void> {
   }
 }
 
-export async function checkCloudInitialized(): Promise<boolean> {
+export async function checkCloudInitialized(
+  tenantId: string = INDIVIDUAL_TENANT_ID
+): Promise<boolean> {
+  const path = tenantDocPath(tenantId, 'shop_public/info');
   try {
-    const snap = await getDoc(doc(db, 'shop_public', 'info'));
+    const snap = await getDoc(tenantDocRef(tenantId, 'shop_public', 'info'));
     return snap.exists() && snap.data()?.initialized === true;
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, 'shop_public/info');
+    handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
-export async function seedCloudFromState(state: AppState): Promise<void> {
+export async function seedCloudFromState(
+  state: AppState,
+  tenantId: string = INDIVIDUAL_TENANT_ID
+): Promise<void> {
   const ops: BatchOp[] = [];
   const serviceDurationMap = new Map(state.services.map((s) => [s.id, s.duration]));
 
   ops.push({
     type: 'set',
-    path: 'shop_public/info',
+    path: tenantDocPath(tenantId, 'shop_public/info'),
     data: serializeShopPublic(state.settings),
   });
 
   ops.push({
     type: 'set',
-    path: 'shop_private/config',
+    path: tenantDocPath(tenantId, 'shop_private/config'),
     data: serializeShopPrivate(
       state.settings,
       state.expenseCategories,
@@ -385,31 +443,31 @@ export async function seedCloudFromState(state: AppState): Promise<void> {
 
   state.services.forEach((s) => {
     const data = serializeService(s);
-    ops.push({ type: 'set', path: `services/${data.id}`, data });
+    ops.push({ type: 'set', path: tenantDocPath(tenantId, `services/${data.id}`), data });
   });
 
   state.barbers.forEach((b) => {
     const data = serializeBarber(b);
-    ops.push({ type: 'set', path: `barbers/${data.id}`, data });
+    ops.push({ type: 'set', path: tenantDocPath(tenantId, `barbers/${data.id}`), data });
   });
 
   state.absences.forEach((abs) => {
     const data = serializeAbsence(abs);
-    ops.push({ type: 'set', path: `barber_absences/${data.id}`, data });
+    ops.push({ type: 'set', path: tenantDocPath(tenantId, `barber_absences/${data.id}`), data });
   });
 
   state.clients.forEach((c) => {
     const data = serializeClient(c);
-    ops.push({ type: 'set', path: `clients/${data.id}`, data });
+    ops.push({ type: 'set', path: tenantDocPath(tenantId, `clients/${data.id}`), data });
   });
 
   state.appointments.forEach((a) => {
     const dur = a.duration ?? serviceDurationMap.get(a.serviceId) ?? 30;
     const withDur: AppointmentItem = { ...a, duration: dur };
     const data = serializeAppointment(withDur);
-    ops.push({ type: 'set', path: `appointments/${data.id}`, data });
+    ops.push({ type: 'set', path: tenantDocPath(tenantId, `appointments/${data.id}`), data });
 
-    const historyPath = getClientHistoryPath(a.clientPhone, String(data.id));
+    const historyPath = getClientHistoryPath(a.clientPhone, String(data.id), tenantId);
     if (historyPath) {
       ops.push({
         type: 'set',
@@ -422,7 +480,7 @@ export async function seedCloudFromState(state: AppState): Promise<void> {
       const slotId = getSlotDocId(String(data.barberId), String(data.date), String(data.time));
       ops.push({
         type: 'set',
-        path: `busy_slots/${slotId}`,
+        path: tenantDocPath(tenantId, `busy_slots/${slotId}`),
         data: {
           barberId: data.barberId,
           date: data.date,
@@ -438,17 +496,21 @@ export async function seedCloudFromState(state: AppState): Promise<void> {
 
   state.bankAccounts.forEach((bk) => {
     const data = serializeBankAccount(bk);
-    ops.push({ type: 'set', path: `bank_accounts/${data.id}`, data });
+    ops.push({ type: 'set', path: tenantDocPath(tenantId, `bank_accounts/${data.id}`), data });
   });
 
   state.expenses.forEach((exp) => {
     const data = serializeExpense(exp);
-    ops.push({ type: 'set', path: `expenses/${data.id}`, data });
+    ops.push({ type: 'set', path: tenantDocPath(tenantId, `expenses/${data.id}`), data });
   });
 
   state.financialEntries.forEach((entry) => {
     const data = serializeFinancialEntry(entry);
-    ops.push({ type: 'set', path: `financial_entries/${data.id}`, data });
+    ops.push({
+      type: 'set',
+      path: tenantDocPath(tenantId, `financial_entries/${data.id}`),
+      data,
+    });
   });
 
   await commitOperationsInBatches(ops);
@@ -460,19 +522,21 @@ export async function syncBusySlot(
   time: string,
   status: AppointmentStatus,
   duration?: number,
-  bookingId?: string
+  bookingId?: string,
+  tenantId: string = INDIVIDUAL_TENANT_ID
 ): Promise<void> {
   const safeBarberId = sanitizeFirestoreId(barberId, 'b');
   const safeDate = sanitizeDateStr(date);
   const safeTime = sanitizeTimeStr(time);
   const slotId = getSlotDocId(safeBarberId, safeDate, safeTime);
-  const slotRef = doc(db, 'busy_slots', slotId);
+  const slotRef = tenantDocRef(tenantId, 'busy_slots', slotId);
+  const slotPath = tenantDocPath(tenantId, `busy_slots/${slotId}`);
 
   if (status === 'Cancelado') {
     try {
       await deleteDoc(slotRef);
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `busy_slots/${slotId}`);
+      handleFirestoreError(error, OperationType.DELETE, slotPath);
     }
     return;
   }
@@ -509,7 +573,7 @@ export async function syncBusySlot(
       await setDoc(slotRef, payload);
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `busy_slots/${slotId}`);
+    handleFirestoreError(error, OperationType.WRITE, slotPath);
   }
 }
 
@@ -522,7 +586,9 @@ export async function submitPublicBookingToCloud(params: {
   barber: BarberItem;
   date: string;
   time: string;
+  tenantId?: string;
 }): Promise<void> {
+  const tenantId = params.tenantId || INDIVIDUAL_TENANT_ID;
   const bookingId = sanitizeFirestoreId(params.bookingId, 'pb');
   const serviceId = sanitizeFirestoreId(params.service.id, 's');
   const barberId = sanitizeFirestoreId(params.barber.id, 'b');
@@ -550,8 +616,8 @@ export async function submitPublicBookingToCloud(params: {
   }
 
   const batch = writeBatch(db);
-  batch.set(doc(db, 'public_bookings', bookingId), bookingPayload);
-  batch.set(doc(db, 'busy_slots', slotId), {
+  batch.set(tenantDocRef(tenantId, 'public_bookings', bookingId), bookingPayload);
+  batch.set(tenantDocRef(tenantId, 'busy_slots', slotId), {
     barberId,
     date,
     time,
@@ -562,7 +628,8 @@ export async function submitPublicBookingToCloud(params: {
   });
 
   const phoneDigits = normalizePhoneDigits(params.clientPhone).slice(0, 15);
-  if (isValidPhoneKey(phoneDigits)) {
+  const historyPath = getClientHistoryPath(params.clientPhone, bookingId, tenantId);
+  if (isValidPhoneKey(phoneDigits) && historyPath) {
     const historyPayload: Record<string, unknown> = {
       id: bookingId,
       clientName: bookingPayload.clientName,
@@ -581,16 +648,17 @@ export async function submitPublicBookingToCloud(params: {
     if (bookingPayload.notes) {
       historyPayload.notes = bookingPayload.notes;
     }
-    batch.set(
-      doc(db, 'client_histories', phoneDigits, 'appointments', bookingId),
-      historyPayload
-    );
+    batch.set(getDocRefFromPath(historyPath), historyPayload);
   }
 
   try {
     await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `public_bookings/${bookingId}`);
+    handleFirestoreError(
+      error,
+      OperationType.CREATE,
+      tenantDocPath(tenantId, `public_bookings/${bookingId}`)
+    );
   }
 }
 
@@ -600,7 +668,9 @@ export async function cancelClientBookingInCloud(params: {
   barberId: string;
   date: string;
   time: string;
+  tenantId?: string;
 }): Promise<void> {
+  const tenantId = params.tenantId || INDIVIDUAL_TENANT_ID;
   const apptId = sanitizeFirestoreId(params.apptId, 'a');
   const phoneDigits = normalizePhoneDigits(params.phoneDigits).slice(0, 15);
   if (!isValidPhoneKey(phoneDigits)) return;
@@ -610,9 +680,11 @@ export async function cancelClientBookingInCloud(params: {
     sanitizeDateStr(params.date),
     sanitizeTimeStr(params.time)
   );
-  const slotRef = doc(db, 'busy_slots', slotId);
-  const historyRef = doc(db, 'client_histories', phoneDigits, 'appointments', apptId);
-  const cancelRef = doc(db, 'public_cancellations', apptId);
+  const slotRef = tenantDocRef(tenantId, 'busy_slots', slotId);
+  const historyPath = getClientHistoryPath(phoneDigits, apptId, tenantId);
+  if (!historyPath) return;
+  const historyRef = getDocRefFromPath(historyPath);
+  const cancelRef = tenantDocRef(tenantId, 'public_cancellations', apptId);
 
   let canDeleteSlot = false;
   try {
@@ -642,17 +714,14 @@ export async function cancelClientBookingInCloud(params: {
   try {
     await batch.commit();
   } catch (error) {
-    handleFirestoreError(
-      error,
-      OperationType.UPDATE,
-      `client_histories/${phoneDigits}/appointments/${apptId}`
-    );
+    handleFirestoreError(error, OperationType.UPDATE, historyPath);
   }
 }
 
 export function subscribeClientPhoneHistory(
   phoneDigits: string,
-  onData: (items: ClientHistoryItem[]) => void
+  onData: (items: ClientHistoryItem[]) => void,
+  tenantId: string = INDIVIDUAL_TENANT_ID
 ): Unsubscribe {
   const cleanDigits = normalizePhoneDigits(phoneDigits).slice(0, 15);
   if (!isValidPhoneKey(cleanDigits)) {
@@ -660,8 +729,22 @@ export function subscribeClientPhoneHistory(
     return () => {};
   }
 
+  const colRef =
+    !tenantId || tenantId === INDIVIDUAL_TENANT_ID
+      ? collection(db, 'client_histories', cleanDigits, 'appointments')
+      : collection(
+          db,
+          'companies',
+          sanitizeFirestoreId(tenantId, 'emp'),
+          'client_histories',
+          cleanDigits,
+          'appointments'
+        );
+
+  const historyColPath = tenantDocPath(tenantId, `client_histories/${cleanDigits}/appointments`);
+
   return onSnapshot(
-    query(collection(db, 'client_histories', cleanDigits, 'appointments'), limit(50)),
+    query(colRef, limit(50)),
     (snap) => {
       const items: ClientHistoryItem[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -683,12 +766,7 @@ export function subscribeClientPhoneHistory(
       });
       onData(items);
     },
-    (error) =>
-      handleFirestoreError(
-        error,
-        OperationType.LIST,
-        `client_histories/${cleanDigits}/appointments`
-      )
+    (error) => handleFirestoreError(error, OperationType.LIST, historyColPath)
   );
 }
 
@@ -708,15 +786,18 @@ export async function deleteSingleDoc(path: string): Promise<void> {
   }
 }
 
-export function subscribePublicCloudData(callbacks: {
-  onShopPublic: (publicData: Partial<ShopSettings> | null, initialized: boolean) => void;
-  onServices: (services: ServiceItem[]) => void;
-  onBarbers: (barbers: BarberItem[]) => void;
-  onAbsences: (absences: BarberAbsenceItem[]) => void;
-  onBusySlots: (slots: BusySlotItem[]) => void;
-}): Unsubscribe {
+export function subscribePublicCloudData(
+  callbacks: {
+    onShopPublic: (publicData: Partial<ShopSettings> | null, initialized: boolean) => void;
+    onServices: (services: ServiceItem[]) => void;
+    onBarbers: (barbers: BarberItem[]) => void;
+    onAbsences: (absences: BarberAbsenceItem[]) => void;
+    onBusySlots: (slots: BusySlotItem[]) => void;
+  },
+  tenantId: string = INDIVIDUAL_TENANT_ID
+): Unsubscribe {
   const unsubShop = onSnapshot(
-    doc(db, 'shop_public', 'info'),
+    tenantDocRef(tenantId, 'shop_public', 'info'),
     (snap) => {
       if (!snap.exists()) {
         callbacks.onShopPublic(null, false);
@@ -741,11 +822,12 @@ export function subscribePublicCloudData(callbacks: {
         Boolean(d.initialized)
       );
     },
-    (error) => handleFirestoreError(error, OperationType.GET, 'shop_public/info')
+    (error) =>
+      handleFirestoreError(error, OperationType.GET, tenantDocPath(tenantId, 'shop_public/info'))
   );
 
   const unsubServices = onSnapshot(
-    query(collection(db, 'services'), where('price', '>=', 0), limit(100)),
+    query(tenantCollectionRef(tenantId, 'services'), where('price', '>=', 0), limit(100)),
     (snap) => {
       const items: ServiceItem[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -759,11 +841,12 @@ export function subscribePublicCloudData(callbacks: {
       });
       callbacks.onServices(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'services')
+    (error) =>
+      handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'services'))
   );
 
   const unsubBarbers = onSnapshot(
-    query(collection(db, 'barbers'), where('active', '==', true), limit(100)),
+    query(tenantCollectionRef(tenantId, 'barbers'), where('active', '==', true), limit(100)),
     (snap) => {
       const items: BarberItem[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -777,11 +860,12 @@ export function subscribePublicCloudData(callbacks: {
       });
       callbacks.onBarbers(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'barbers')
+    (error) =>
+      handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'barbers'))
   );
 
   const unsubAbsences = onSnapshot(
-    query(collection(db, 'barber_absences'), where('endDate', '>=', ''), limit(200)),
+    query(tenantCollectionRef(tenantId, 'barber_absences'), where('endDate', '>=', ''), limit(200)),
     (snap) => {
       const items: BarberAbsenceItem[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -799,12 +883,13 @@ export function subscribePublicCloudData(callbacks: {
       });
       callbacks.onAbsences(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'barber_absences')
+    (error) =>
+      handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'barber_absences'))
   );
 
   const unsubBusySlots = onSnapshot(
     query(
-      collection(db, 'busy_slots'),
+      tenantCollectionRef(tenantId, 'busy_slots'),
       where('status', 'in', ['Aguardando', 'Confirmado', 'Em Atendimento', 'Concluído']),
       limit(500)
     ),
@@ -823,7 +908,8 @@ export function subscribePublicCloudData(callbacks: {
       });
       callbacks.onBusySlots(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'busy_slots')
+    (error) =>
+      handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'busy_slots'))
   );
 
   return () => {
@@ -835,25 +921,28 @@ export function subscribePublicCloudData(callbacks: {
   };
 }
 
-export function subscribeAdminCloudData(callbacks: {
-  onShopPrivate: (data: {
-    adminUser: string;
-    adminPass: string;
-    expenseCategories: string[];
-    incomeCategories: string[];
-  }) => void;
-  onAllBarbers: (barbers: BarberItem[]) => void;
-  onAbsences: (absences: BarberAbsenceItem[]) => void;
-  onClients: (clients: ClientItem[]) => void;
-  onAppointments: (appointments: AppointmentItem[]) => void;
-  onBankAccounts: (accounts: BankAccountItem[]) => void;
-  onExpenses: (expenses: ExpenseItem[]) => void;
-  onFinancialEntries: (entries: FinancialEntryItem[]) => void;
-  onPublicBookings: (bookings: PublicBookingDoc[]) => void;
-  onPublicCancellations: (cancellations: PublicCancellationDoc[]) => void;
-}): Unsubscribe {
+export function subscribeAdminCloudData(
+  callbacks: {
+    onShopPrivate: (data: {
+      adminUser: string;
+      adminPass: string;
+      expenseCategories: string[];
+      incomeCategories: string[];
+    }) => void;
+    onAllBarbers: (barbers: BarberItem[]) => void;
+    onAbsences: (absences: BarberAbsenceItem[]) => void;
+    onClients: (clients: ClientItem[]) => void;
+    onAppointments: (appointments: AppointmentItem[]) => void;
+    onBankAccounts: (accounts: BankAccountItem[]) => void;
+    onExpenses: (expenses: ExpenseItem[]) => void;
+    onFinancialEntries: (entries: FinancialEntryItem[]) => void;
+    onPublicBookings: (bookings: PublicBookingDoc[]) => void;
+    onPublicCancellations: (cancellations: PublicCancellationDoc[]) => void;
+  },
+  tenantId: string = INDIVIDUAL_TENANT_ID
+): Unsubscribe {
   const unsubPrivate = onSnapshot(
-    doc(db, 'shop_private', 'config'),
+    tenantDocRef(tenantId, 'shop_private', 'config'),
     (snap) => {
       if (!snap.exists()) return;
       const d = snap.data();
@@ -864,11 +953,12 @@ export function subscribeAdminCloudData(callbacks: {
         incomeCategories: Array.isArray(d.incomeCategories) ? d.incomeCategories : [],
       });
     },
-    (error) => handleFirestoreError(error, OperationType.GET, 'shop_private/config')
+    (error) =>
+      handleFirestoreError(error, OperationType.GET, tenantDocPath(tenantId, 'shop_private/config'))
   );
 
   const unsubAllBarbers = onSnapshot(
-    query(collection(db, 'barbers'), limit(100)),
+    query(tenantCollectionRef(tenantId, 'barbers'), limit(100)),
     (snap) => {
       const items: BarberItem[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -882,11 +972,12 @@ export function subscribeAdminCloudData(callbacks: {
       });
       callbacks.onAllBarbers(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'barbers')
+    (error) =>
+      handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'barbers'))
   );
 
   const unsubAbsences = onSnapshot(
-    query(collection(db, 'barber_absences'), limit(200)),
+    query(tenantCollectionRef(tenantId, 'barber_absences'), limit(200)),
     (snap) => {
       const items: BarberAbsenceItem[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -904,11 +995,12 @@ export function subscribeAdminCloudData(callbacks: {
       });
       callbacks.onAbsences(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'barber_absences')
+    (error) =>
+      handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'barber_absences'))
   );
 
   const unsubClients = onSnapshot(
-    query(collection(db, 'clients'), limit(500)),
+    query(tenantCollectionRef(tenantId, 'clients'), limit(500)),
     (snap) => {
       const items: ClientItem[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -922,11 +1014,12 @@ export function subscribeAdminCloudData(callbacks: {
       });
       callbacks.onClients(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'clients')
+    (error) =>
+      handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'clients'))
   );
 
   const unsubAppointments = onSnapshot(
-    query(collection(db, 'appointments'), limit(500)),
+    query(tenantCollectionRef(tenantId, 'appointments'), limit(500)),
     (snap) => {
       const items: AppointmentItem[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -952,11 +1045,12 @@ export function subscribeAdminCloudData(callbacks: {
       });
       callbacks.onAppointments(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'appointments')
+    (error) =>
+      handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'appointments'))
   );
 
   const unsubAccounts = onSnapshot(
-    query(collection(db, 'bank_accounts'), limit(100)),
+    query(tenantCollectionRef(tenantId, 'bank_accounts'), limit(100)),
     (snap) => {
       const items: BankAccountItem[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -970,11 +1064,12 @@ export function subscribeAdminCloudData(callbacks: {
       });
       callbacks.onBankAccounts(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'bank_accounts')
+    (error) =>
+      handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'bank_accounts'))
   );
 
   const unsubExpenses = onSnapshot(
-    query(collection(db, 'expenses'), limit(500)),
+    query(tenantCollectionRef(tenantId, 'expenses'), limit(500)),
     (snap) => {
       const items: ExpenseItem[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -993,11 +1088,12 @@ export function subscribeAdminCloudData(callbacks: {
       });
       callbacks.onExpenses(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'expenses')
+    (error) =>
+      handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'expenses'))
   );
 
   const unsubEntries = onSnapshot(
-    query(collection(db, 'financial_entries'), limit(500)),
+    query(tenantCollectionRef(tenantId, 'financial_entries'), limit(500)),
     (snap) => {
       const items: FinancialEntryItem[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -1016,11 +1112,12 @@ export function subscribeAdminCloudData(callbacks: {
       });
       callbacks.onFinancialEntries(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'financial_entries')
+    (error) =>
+      handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'financial_entries'))
   );
 
   const unsubPublicBookings = onSnapshot(
-    query(collection(db, 'public_bookings'), limit(100)),
+    query(tenantCollectionRef(tenantId, 'public_bookings'), limit(100)),
     (snap) => {
       const items: PublicBookingDoc[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -1041,11 +1138,12 @@ export function subscribeAdminCloudData(callbacks: {
       });
       callbacks.onPublicBookings(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'public_bookings')
+    (error) =>
+      handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'public_bookings'))
   );
 
   const unsubPublicCancellations = onSnapshot(
-    query(collection(db, 'public_cancellations'), limit(100)),
+    query(tenantCollectionRef(tenantId, 'public_cancellations'), limit(100)),
     (snap) => {
       const items: PublicCancellationDoc[] = snap.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -1057,7 +1155,12 @@ export function subscribeAdminCloudData(callbacks: {
       });
       callbacks.onPublicCancellations(items);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, 'public_cancellations')
+    (error) =>
+      handleFirestoreError(
+        error,
+        OperationType.LIST,
+        tenantDocPath(tenantId, 'public_cancellations')
+      )
   );
 
   return () => {
@@ -1072,4 +1175,274 @@ export function subscribeAdminCloudData(callbacks: {
     unsubPublicBookings();
     unsubPublicCancellations();
   };
+}
+
+// --- Multi-Tenant Registry & Gmail Access Control ---
+
+export function subscribeCompanies(
+  role: UserAccessRole,
+  scopedCompanyId: string,
+  onData: (companies: CompanyItem[]) => void
+): Unsubscribe {
+  if (role !== 'master' && (!scopedCompanyId || scopedCompanyId === INDIVIDUAL_TENANT_ID)) {
+    onData([]);
+    return () => {};
+  }
+
+  const q =
+    role === 'master'
+      ? query(collection(db, 'companies'), limit(200))
+      : query(collection(db, 'companies'), where('id', '==', scopedCompanyId), limit(1));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: CompanyItem[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: String(d.id || docSnap.id),
+          name: String(d.name || 'Empresa'),
+          ownerEmail: typeof d.ownerEmail === 'string' ? d.ownerEmail : undefined,
+          ownerName: typeof d.ownerName === 'string' ? d.ownerName : undefined,
+        };
+      });
+      items.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+      onData(items);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, 'companies')
+  );
+}
+
+export function subscribeAccessUsers(
+  role: UserAccessRole,
+  scopedCompanyId: string,
+  onData: (users: CompanyAccessUser[]) => void
+): Unsubscribe {
+  if (role === 'secundario') {
+    onData([]);
+    return () => {};
+  }
+  if (role === 'principal' && (!scopedCompanyId || scopedCompanyId === INDIVIDUAL_TENANT_ID)) {
+    onData([]);
+    return () => {};
+  }
+
+  const q =
+    role === 'master'
+      ? query(collection(db, 'access_users'), limit(500))
+      : query(
+          collection(db, 'access_users'),
+          where('companyId', '==', scopedCompanyId),
+          limit(200)
+        );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: CompanyAccessUser[] = snap.docs
+        .map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: String(d.id || docSnap.id),
+            email: String(d.email || docSnap.id).toLowerCase(),
+            name: String(d.name || ''),
+            companyId: String(d.companyId || INDIVIDUAL_TENANT_ID),
+            companyName: String(d.companyName || 'Individual'),
+            role: (d.role === 'principal' ? 'principal' : 'secundario') as CompanyUserRole,
+            createdBy: typeof d.createdBy === 'string' ? d.createdBy : undefined,
+          };
+        })
+        .filter((u) => u.email !== OWNER_ADMIN_EMAIL);
+
+      items.sort((a, b) => a.email.localeCompare(b.email, 'pt-BR'));
+      onData(items);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, 'access_users')
+  );
+}
+
+export async function createIsolatedCompanyInCloud(params: {
+  name: string;
+  ownerEmail?: string;
+  ownerName?: string;
+  createdByEmail: string;
+}): Promise<CompanyItem> {
+  const cleanName = clampStr(params.name.trim(), 120);
+  if (!cleanName) {
+    throw new Error('Informe o nome da empresa.');
+  }
+
+  const cleanOwnerEmail = String(params.ownerEmail || '')
+    .trim()
+    .toLowerCase();
+  const cleanOwnerName = clampStr(String(params.ownerName || '').trim(), 120);
+
+  if (cleanOwnerEmail) {
+    if (!isValidEmailAddress(cleanOwnerEmail)) {
+      throw new Error('Informe um e-mail Gmail válido para o Administrador Principal.');
+    }
+    if (cleanOwnerEmail === OWNER_ADMIN_EMAIL) {
+      throw new Error('O e-mail Master não pode ser cadastrado como administrador de cliente.');
+    }
+  }
+
+  const companyId = sanitizeFirestoreId(
+    `emp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    'emp'
+  );
+
+  const companyDoc: Record<string, unknown> = {
+    id: companyId,
+    name: cleanName,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (cleanOwnerEmail) companyDoc.ownerEmail = cleanOwnerEmail;
+  if (cleanOwnerName) companyDoc.ownerName = cleanOwnerName;
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'companies', companyId), companyDoc);
+
+  if (cleanOwnerEmail) {
+    batch.set(doc(db, 'access_users', cleanOwnerEmail), {
+      id: cleanOwnerEmail,
+      email: cleanOwnerEmail,
+      name: cleanOwnerName || cleanOwnerEmail.split('@')[0],
+      companyId,
+      companyName: cleanName,
+      role: 'principal',
+      createdBy: clampStr(params.createdByEmail.toLowerCase(), 160),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `companies/${companyId}`);
+  }
+
+  const starterState = createCompanyStarterState(cleanName, cleanOwnerName);
+  safeStorage.set(getTenantStorageKey(companyId), JSON.stringify(starterState));
+  await seedCloudFromState(starterState, companyId);
+
+  return {
+    id: companyId,
+    name: cleanName,
+    ownerEmail: cleanOwnerEmail || undefined,
+    ownerName: cleanOwnerName || undefined,
+  };
+}
+
+export async function deleteCompanyFromCloud(
+  companyId: string,
+  linkedUsers: CompanyAccessUser[]
+): Promise<void> {
+  const safeId = sanitizeFirestoreId(companyId, 'emp');
+  if (!safeId || safeId === INDIVIDUAL_TENANT_ID) return;
+
+  const subcollections = [
+    'services',
+    'barbers',
+    'barber_absences',
+    'busy_slots',
+    'public_bookings',
+    'public_cancellations',
+    'clients',
+    'appointments',
+    'bank_accounts',
+    'expenses',
+    'financial_entries',
+  ];
+
+  const ops: BatchOp[] = [];
+  for (const sub of subcollections) {
+    try {
+      const snap = await getDocs(collection(db, 'companies', safeId, sub));
+      snap.docs.forEach((d) => {
+        ops.push({ type: 'delete', path: `companies/${safeId}/${sub}/${d.id}` });
+      });
+    } catch {
+      // ignore missing subcollection
+    }
+  }
+
+  ops.push({ type: 'delete', path: `companies/${safeId}/shop_public/info` });
+  ops.push({ type: 'delete', path: `companies/${safeId}/shop_private/config` });
+
+  linkedUsers
+    .filter((u) => u.companyId === safeId)
+    .forEach((u) => {
+      ops.push({ type: 'delete', path: `access_users/${u.email.toLowerCase()}` });
+    });
+
+  ops.push({ type: 'delete', path: `companies/${safeId}` });
+
+  await commitOperationsInBatches(ops);
+  safeStorage.remove(getTenantStorageKey(safeId));
+}
+
+export async function upsertAccessUserInCloud(params: {
+  email: string;
+  name: string;
+  companyId: string;
+  companyName: string;
+  role: CompanyUserRole;
+  createdByEmail: string;
+}): Promise<void> {
+  const emailLower = params.email.trim().toLowerCase();
+  if (!isValidEmailAddress(emailLower)) {
+    throw new Error('Informe um endereço Gmail válido.');
+  }
+  if (emailLower === OWNER_ADMIN_EMAIL) {
+    throw new Error('O Proprietário Master já possui acesso total e não pode ser alterado aqui.');
+  }
+
+  const cleanName = clampStr(params.name.trim() || emailLower.split('@')[0], 120);
+  const targetCompanyId =
+    params.companyId === INDIVIDUAL_TENANT_ID
+      ? INDIVIDUAL_TENANT_ID
+      : sanitizeFirestoreId(params.companyId, 'emp');
+  const cleanCompanyName = clampStr(
+    params.companyName.trim() ||
+      (targetCompanyId === INDIVIDUAL_TENANT_ID ? 'Individual' : 'Empresa'),
+    120
+  );
+
+  const userRef = doc(db, 'access_users', emailLower);
+  const path = `access_users/${emailLower}`;
+
+  try {
+    const existingSnap = await getDoc(userRef);
+    if (existingSnap.exists()) {
+      await updateDoc(userRef, {
+        name: cleanName,
+        companyId: targetCompanyId,
+        companyName: cleanCompanyName,
+        role: params.role,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(userRef, {
+        id: emailLower,
+        email: emailLower,
+        name: cleanName,
+        companyId: targetCompanyId,
+        companyName: cleanCompanyName,
+        role: params.role,
+        createdBy: clampStr(params.createdByEmail.toLowerCase(), 160),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteAccessUserFromCloud(email: string): Promise<void> {
+  const emailLower = email.trim().toLowerCase();
+  if (!isValidEmailAddress(emailLower) || emailLower === OWNER_ADMIN_EMAIL) return;
+  await deleteSingleDoc(`access_users/${emailLower}`);
 }

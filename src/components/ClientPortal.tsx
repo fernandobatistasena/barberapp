@@ -30,6 +30,7 @@ const CLIENT_PHONE_SAVED_KEY = 'fsena_client_phone_saved';
 
 interface ClientPortalProps {
   state: AppState;
+  tenantId?: string;
   busySlots?: BusySlotItem[];
   onRequestBarberArea: () => void;
   onConfirmBooking: (params: {
@@ -46,6 +47,7 @@ interface ClientPortalProps {
 
 export function ClientPortal({
   state,
+  tenantId = 'individual',
   busySlots = [],
   onRequestBarberArea,
   onConfirmBooking,
@@ -97,12 +99,16 @@ export function ClientPortal({
     }
 
     setHistoryLoading(true);
-    const unsub = subscribeClientPhoneHistory(activePhoneDigits, (items) => {
-      setCloudHistory(items);
-      setHistoryLoading(false);
-    });
+    const unsub = subscribeClientPhoneHistory(
+      activePhoneDigits,
+      (items) => {
+        setCloudHistory(items);
+        setHistoryLoading(false);
+      },
+      tenantId
+    );
     return unsub;
-  }, [activePhoneDigits]);
+  }, [activePhoneDigits, tenantId]);
 
   // Merge cloud phone history + local state appointments matching this phone
   const mergedHistory = useMemo<ClientHistoryItem[]>(() => {

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AccessSessionInfo,
   AdminTab,
   AppState,
   AppointmentItem,
@@ -9,13 +10,21 @@ import {
   BarberItem,
   CategoryKind,
   ClientItem,
+  CompanyAccessUser,
+  CompanyItem,
+  CompanyUserRole,
   ExpenseItem,
   FinancialEntryItem,
   PaymentMethod,
   ServiceItem,
   ShopSettings,
 } from '../types/barber';
-import { formatBRL, getTodayStr } from '../data/defaultState';
+import {
+  INDIVIDUAL_TENANT_ID,
+  formatBRL,
+  getTodayStr,
+} from '../data/defaultState';
+import { OWNER_ADMIN_EMAIL } from '../firebase';
 import {
   AbsenceModal,
   BankAccountModal,
@@ -82,6 +91,24 @@ interface AdminPanelProps {
   isCloudConnected?: boolean;
   onConnectGoogleCloud?: () => Promise<void>;
   onForcePushLocalToCloud?: () => Promise<void>;
+  accessProfile?: AccessSessionInfo | null;
+  activeTenantId?: string;
+  companies?: CompanyItem[];
+  accessUsers?: CompanyAccessUser[];
+  onSwitchTenant?: (tenantId: string) => void;
+  onCreateCompany?: (params: {
+    name: string;
+    ownerEmail?: string;
+    ownerName?: string;
+  }) => Promise<boolean>;
+  onDeleteCompany?: (companyId: string) => Promise<void>;
+  onSaveAccessUser?: (params: {
+    email: string;
+    name: string;
+    companyId: string;
+    role: CompanyUserRole;
+  }) => Promise<boolean>;
+  onDeleteAccessUser?: (email: string) => Promise<void>;
 }
 
 const TAB_TITLES: Record<AdminTab, string> = {
@@ -92,6 +119,7 @@ const TAB_TITLES: Record<AdminTab, string> = {
   ausencias: 'Ausências & Folgas',
   clientes: 'Base de Clientes',
   financeiro: 'Controle Financeiro',
+  empresas: 'Empresas & Acessos',
   configuracoes: 'Configurações da Loja',
 };
 
@@ -103,6 +131,7 @@ const NAV_ITEMS: { id: AdminTab; icon: string; label: string }[] = [
   { id: 'ausencias', icon: 'fa-plane-departure', label: 'Ausências' },
   { id: 'clientes', icon: 'fa-users', label: 'Clientes' },
   { id: 'financeiro', icon: 'fa-wallet', label: 'Financeiro' },
+  { id: 'empresas', icon: 'fa-building-shield', label: 'Empresas & Acessos' },
   { id: 'configuracoes', icon: 'fa-gear', label: 'Configurações' },
 ];
 
@@ -141,9 +170,33 @@ export function AdminPanel({
   isCloudConnected = false,
   onConnectGoogleCloud,
   onForcePushLocalToCloud,
+  accessProfile = null,
+  activeTenantId = INDIVIDUAL_TENANT_ID,
+  companies = [],
+  accessUsers = [],
+  onSwitchTenant,
+  onCreateCompany,
+  onDeleteCompany,
+  onSaveAccessUser,
+  onDeleteAccessUser,
 }: AdminPanelProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>('resumo');
+
+  // Empresas & Acessos form/filter state
+  const [newCompanyName, setNewCompanyName] = useState('');
+  const [newCompanyOwnerEmail, setNewCompanyOwnerEmail] = useState('');
+  const [newCompanyOwnerName, setNewCompanyOwnerName] = useState('');
+  const [creatingCompany, setCreatingCompany] = useState(false);
+  const [confirmDeleteCompanyId, setConfirmDeleteCompanyId] = useState<string | null>(null);
+
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserCompanyId, setNewUserCompanyId] = useState<string>(INDIVIDUAL_TENANT_ID);
+  const [newUserRole, setNewUserRole] = useState<CompanyUserRole>('secundario');
+  const [savingAccessUser, setSavingAccessUser] = useState(false);
+  const [userCompanyFilter, setUserCompanyFilter] = useState<string>('all');
+  const [confirmDeleteUserEmail, setConfirmDeleteUserEmail] = useState<string | null>(null);
   const todayStr = getTodayStr();
   const currentMonthStr = todayStr.slice(0, 7);
   const [dashboardMonth, setDashboardMonth] = useState<string>(currentMonthStr);
@@ -213,6 +266,121 @@ export function AdminPanel({
   useEffect(() => {
     setSettingsForm(JSON.parse(JSON.stringify(state.settings)));
   }, [state.settings]);
+
+  const isMaster = accessProfile?.role === 'master';
+  const isSecondary = accessProfile?.role === 'secundario';
+
+  useEffect(() => {
+    if (isSecondary && activeTab === 'empresas') {
+      setActiveTab('dashboard');
+    }
+  }, [isSecondary, activeTab]);
+
+  useEffect(() => {
+    if (accessProfile && accessProfile.role === 'principal') {
+      setNewUserCompanyId(accessProfile.companyId);
+      setNewUserRole('secundario');
+      setUserCompanyFilter(accessProfile.companyId);
+    } else if (accessProfile && accessProfile.role === 'master') {
+      setNewUserCompanyId((prev) => {
+        if (prev === INDIVIDUAL_TENANT_ID || companies.some((c) => c.id === prev)) {
+          return prev;
+        }
+        return INDIVIDUAL_TENANT_ID;
+      });
+    }
+  }, [accessProfile, companies]);
+
+  const visibleNavItems = NAV_ITEMS.filter((item) => !(item.id === 'empresas' && isSecondary));
+
+  const visibleCompanies = isMaster
+    ? companies
+    : accessProfile
+    ? companies.filter((c) => c.id === accessProfile.companyId)
+    : [];
+
+  const visibleUsers = accessUsers.filter((u) => {
+    if (u.email.toLowerCase() === OWNER_ADMIN_EMAIL) return false;
+    if (isMaster) return true;
+    if (accessProfile) return u.companyId === accessProfile.companyId;
+    return false;
+  });
+
+  const filteredAccessUsers = visibleUsers.filter((u) => {
+    if (!isMaster) return true;
+    if (userCompanyFilter === 'all') return true;
+    return u.companyId === userCompanyFilter;
+  });
+
+  const activeCompanyObj = companies.find((c) => c.id === activeTenantId);
+
+  const handleCreateCompanySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onCreateCompany || creatingCompany) return;
+    if (!newCompanyName.trim()) {
+      onShowToast('Informe o nome da empresa.', 'error');
+      return;
+    }
+    setCreatingCompany(true);
+    try {
+      const ok = await onCreateCompany({
+        name: newCompanyName.trim(),
+        ownerEmail: newCompanyOwnerEmail.trim() || undefined,
+        ownerName: newCompanyOwnerName.trim() || undefined,
+      });
+      if (ok) {
+        setNewCompanyName('');
+        setNewCompanyOwnerEmail('');
+        setNewCompanyOwnerName('');
+      }
+    } finally {
+      setCreatingCompany(false);
+    }
+  };
+
+  const handleSaveAccessUserSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveAccessUser || savingAccessUser) return;
+    const emailClean = newUserEmail.trim().toLowerCase();
+    if (!emailClean || !emailClean.includes('@')) {
+      onShowToast('Informe um e-mail Gmail válido.', 'error');
+      return;
+    }
+    if (!newUserName.trim()) {
+      onShowToast('Informe o nome ou identificação do usuário.', 'error');
+      return;
+    }
+    const targetCompanyId = isMaster
+      ? newUserCompanyId
+      : accessProfile?.companyId || INDIVIDUAL_TENANT_ID;
+    const targetRole: CompanyUserRole = isMaster ? newUserRole : 'secundario';
+
+    setSavingAccessUser(true);
+    try {
+      const ok = await onSaveAccessUser({
+        email: emailClean,
+        name: newUserName.trim(),
+        companyId: targetCompanyId,
+        role: targetRole,
+      });
+      if (ok) {
+        setNewUserEmail('');
+        setNewUserName('');
+      }
+    } finally {
+      setSavingAccessUser(false);
+    }
+  };
+
+  const handleCopyCompanyLink = async (companyId: string, companyName: string) => {
+    const url = `${window.location.origin}/?empresa=${encodeURIComponent(companyId)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      onShowToast(`Link de agendamento de "${companyName}" copiado!`);
+    } catch {
+      onShowToast(`Link: ${url}`);
+    }
+  };
 
   const currentDateFormatted = new Date().toLocaleDateString('pt-BR', {
     weekday: 'long',
@@ -662,7 +830,7 @@ export function AdminPanel({
         </div>
 
         <nav className="p-3 flex lg:flex-col gap-1 overflow-x-auto">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const isActive = activeTab === item.id;
             return (
               <button
@@ -696,6 +864,11 @@ export function AdminPanel({
                     {pendingExpenses.length}
                   </span>
                 )}
+                {item.id === 'empresas' && isMaster && visibleCompanies.length > 0 && (
+                  <span className="ml-auto text-xs bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded-full font-semibold">
+                    {visibleCompanies.length}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -723,13 +896,32 @@ export function AdminPanel({
       <div className="flex-1 flex flex-col min-w-0">
         {/* Topbar Admin */}
         <header className="bg-[#13151A]/80 backdrop-blur-md border-b border-white/10 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 id="admin-page-title" className="text-xl font-bold text-white">
-              {TAB_TITLES[activeTab]}
-            </h1>
-            <p id="admin-current-date" className="text-xs text-gray-400 capitalize">
-              {currentDateFormatted}
-            </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <div>
+              <h1 id="admin-page-title" className="text-xl font-bold text-white">
+                {TAB_TITLES[activeTab]}
+              </h1>
+              <p id="admin-current-date" className="text-xs text-gray-400 capitalize">
+                {currentDateFormatted}
+              </p>
+            </div>
+            {isMaster && activeTenantId !== INDIVIDUAL_TENANT_ID && activeCompanyObj && (
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-xs text-indigo-200">
+                <i className="fa-solid fa-building text-indigo-400" />
+                <span>
+                  Banco ativo: <strong>{activeCompanyObj.name}</strong>
+                </span>
+                {onSwitchTenant && (
+                  <button
+                    type="button"
+                    onClick={() => onSwitchTenant(INDIVIDUAL_TENANT_ID)}
+                    className="ml-1 text-[11px] font-semibold text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                  >
+                    Voltar ao Master
+                  </button>
+                )}
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-2.5">
             {!isCloudConnected && onConnectGoogleCloud && (
@@ -2663,6 +2855,520 @@ export function AdminPanel({
                     </div>
                   </div>
                 </div>
+              )}
+            </div>
+          )}
+
+          {/* ABA: EMPRESAS & ACESSOS */}
+          {activeTab === 'empresas' && !isSecondary && (
+            <div id="tab-empresas" className="admin-tab space-y-6 fade-in">
+              <div>
+                <h2 className="text-lg sm:text-xl font-bold text-white">
+                  Empresas & Controle de Acesso
+                </h2>
+                <p className="text-xs sm:text-sm text-gray-400 mt-1">
+                  Crie empresas com bancos de dados totalmente isolados, defina o administrador principal de cada cliente e gerencie os acessos.
+                </p>
+              </div>
+
+              {!isCloudConnected ? (
+                <div className="card-surface rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <h3 className="font-bold text-base text-white flex items-center gap-2">
+                      <i className="fa-solid fa-cloud-arrow-up text-amber-400" /> Conecte sua Conta Google
+                    </h3>
+                    <p className="text-xs sm:text-sm text-gray-400 mt-1">
+                      Para criar bancos de dados isolados e gerenciar acessos por Gmail na nuvem, conecte uma conta Google autorizada.
+                    </p>
+                  </div>
+                  {onConnectGoogleCloud && (
+                    <button
+                      type="button"
+                      onClick={() => void onConnectGoogleCloud()}
+                      className="px-5 py-2.5 rounded-xl gold-gradient text-black font-bold text-sm flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+                    >
+                      <i className="fa-brands fa-google" /> Conectar Conta Google
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {/* Card 1: Empresas / Clientes (Bancos Isolados) */}
+                  <div className="card-surface rounded-2xl p-5 sm:p-6 space-y-5">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="flex items-start gap-3.5">
+                        <div className="w-11 h-11 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 flex items-center justify-center shrink-0">
+                          <i className="fa-solid fa-building text-lg" />
+                        </div>
+                        <div>
+                          <h3 className="font-bold text-base text-white">
+                            Empresas / Clientes (Bancos Isolados)
+                          </h3>
+                          <p className="text-xs text-gray-400 mt-0.5 max-w-3xl">
+                            Cada empresa possui seu próprio banco de dados na nuvem. O Administrador Principal pode cadastrar e-mails secundários apenas dentro da sua empresa.
+                          </p>
+                        </div>
+                      </div>
+                      <span className="px-3 py-1 rounded-full bg-white/5 border border-white/10 text-xs font-semibold text-gray-300 tabular-nums shrink-0">
+                        {visibleCompanies.length} empresa(s)
+                      </span>
+                    </div>
+
+                    {isMaster && (
+                      <form
+                        onSubmit={(e) => void handleCreateCompanySubmit(e)}
+                        className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+                      >
+                        <div className="md:col-span-4">
+                          <label
+                            htmlFor="empresa-nome-input"
+                            className="block text-xs font-semibold text-gray-400 mb-1.5"
+                          >
+                            Nome da empresa
+                          </label>
+                          <input
+                            id="empresa-nome-input"
+                            type="text"
+                            required
+                            value={newCompanyName}
+                            onChange={(e) => setNewCompanyName(e.target.value)}
+                            placeholder="Nome da empresa (ex.: Empresa do Thales)"
+                            className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-indigo-400"
+                          />
+                        </div>
+                        <div className="md:col-span-4">
+                          <label
+                            htmlFor="empresa-admin-email-input"
+                            className="block text-xs font-semibold text-gray-400 mb-1.5"
+                          >
+                            Gmail do Administrador Principal (opcional)
+                          </label>
+                          <input
+                            id="empresa-admin-email-input"
+                            type="email"
+                            value={newCompanyOwnerEmail}
+                            onChange={(e) => setNewCompanyOwnerEmail(e.target.value)}
+                            placeholder="Gmail do Administrador Principal (opcional)"
+                            className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-indigo-400"
+                          />
+                        </div>
+                        <div className="md:col-span-2">
+                          <label
+                            htmlFor="empresa-admin-nome-input"
+                            className="block text-xs font-semibold text-gray-400 mb-1.5"
+                          >
+                            Nome do Admin
+                          </label>
+                          <input
+                            id="empresa-admin-nome-input"
+                            type="text"
+                            value={newCompanyOwnerName}
+                            onChange={(e) => setNewCompanyOwnerName(e.target.value)}
+                            placeholder="Nome do Admin"
+                            className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-indigo-400"
+                          />
+                        </div>
+                        <div className="md:col-span-2">
+                          <button
+                            type="submit"
+                            disabled={creatingCompany}
+                            className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                          >
+                            <i className="fa-solid fa-plus" />{' '}
+                            {creatingCompany ? 'Criando...' : 'Criar Empresa'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    <div className="rounded-xl border border-white/10 bg-[#0B0C0E]/60 divide-y divide-white/10 overflow-hidden">
+                      {isMaster && (
+                        <div className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <i className="fa-solid fa-crown text-amber-400 text-sm shrink-0" />
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-white truncate">
+                                Meu Ambiente Pessoal (Master)
+                              </p>
+                              <p className="text-xs text-gray-400 truncate">
+                                Exclusivo de {OWNER_ADMIN_EMAIL} — invisível para clientes
+                              </p>
+                            </div>
+                          </div>
+                          {activeTenantId === INDIVIDUAL_TENANT_ID ? (
+                            <span className="px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold shrink-0">
+                              Em uso agora
+                            </span>
+                          ) : (
+                            onSwitchTenant && (
+                              <button
+                                type="button"
+                                onClick={() => onSwitchTenant(INDIVIDUAL_TENANT_ID)}
+                                className="px-3.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition cursor-pointer shrink-0"
+                              >
+                                Acessar
+                              </button>
+                            )
+                          )}
+                        </div>
+                      )}
+
+                      {visibleCompanies.length === 0 ? (
+                        <div className="px-4 py-5 text-center text-xs sm:text-sm text-gray-400">
+                          Nenhuma empresa criada ainda. Preencha o nome acima e o Gmail do administrador principal para começar.
+                        </div>
+                      ) : (
+                        visibleCompanies.map((company) => {
+                          const isCurrent = activeTenantId === company.id;
+                          const isConfirmingDelete = confirmDeleteCompanyId === company.id;
+                          return (
+                            <div
+                              key={company.id}
+                              className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="w-8 h-8 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 flex items-center justify-center shrink-0">
+                                  <i className="fa-solid fa-store text-xs" />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-sm font-bold text-white truncate">
+                                    {company.name}
+                                  </p>
+                                  <p className="text-xs text-gray-400 truncate">
+                                    {company.ownerEmail
+                                      ? `Admin Principal: ${
+                                          company.ownerName ? `${company.ownerName} · ` : ''
+                                        }${company.ownerEmail}`
+                                      : 'Banco isolado ativo'}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyCompanyLink(company.id, company.name)}
+                                  title="Copiar link exclusivo de agendamento desta empresa"
+                                  className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                                >
+                                  <i className="fa-solid fa-link text-amber-400" /> Copiar Link
+                                </button>
+
+                                {isCurrent ? (
+                                  <span className="px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold">
+                                    Em uso agora
+                                  </span>
+                                ) : (
+                                  isMaster &&
+                                  onSwitchTenant && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onSwitchTenant(company.id)}
+                                      className="px-3.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500 border border-indigo-500/40 text-indigo-200 hover:text-white text-xs font-semibold transition cursor-pointer"
+                                    >
+                                      Acessar
+                                    </button>
+                                  )
+                                )}
+
+                                {isMaster &&
+                                  onDeleteCompany &&
+                                  (isConfirmingDelete ? (
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          void onDeleteCompany(company.id);
+                                          setConfirmDeleteCompanyId(null);
+                                        }}
+                                        className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition cursor-pointer"
+                                      >
+                                        Confirmar Exclusão
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteCompanyId(null)}
+                                        className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-gray-300 text-xs font-semibold transition cursor-pointer"
+                                      >
+                                        Cancelar
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteCompanyId(company.id)}
+                                      title="Excluir empresa"
+                                      className="w-8 h-8 rounded-lg bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+                                    >
+                                      <i className="fa-solid fa-trash-can text-xs" />
+                                    </button>
+                                  ))}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Card 2: Usuários Gmail por Empresa */}
+                  <div className="card-surface rounded-2xl p-5 sm:p-6 space-y-5">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="flex items-start gap-3.5">
+                        <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+                          <i className="fa-solid fa-envelope-circle-check text-lg" />
+                        </div>
+                        <div>
+                          <h3 className="font-bold text-base text-white">
+                            Usuários Gmail por Empresa
+                          </h3>
+                          <p className="text-xs text-gray-400 mt-0.5">
+                            Vincule cada Gmail à empresa correta e defina se é Administrador Principal ou Usuário Secundário.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label htmlFor="filtro-usuarios-empresa" className="sr-only">
+                          Filtrar usuários por empresa
+                        </label>
+                        <select
+                          id="filtro-usuarios-empresa"
+                          value={userCompanyFilter}
+                          onChange={(e) => setUserCompanyFilter(e.target.value)}
+                          className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-semibold text-white focus:outline-none focus:border-emerald-400"
+                        >
+                          {isMaster ? (
+                            <>
+                              <option value="all">Todas ({visibleUsers.length})</option>
+                              <option value={INDIVIDUAL_TENANT_ID}>Individual</option>
+                              {visibleCompanies.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name}
+                                </option>
+                              ))}
+                            </>
+                          ) : (
+                            <option value={accessProfile?.companyId || ''}>
+                              {accessProfile?.companyName || 'Minha Empresa'} ({visibleUsers.length})
+                            </option>
+                          )}
+                        </select>
+                      </div>
+                    </div>
+
+                    <form
+                      onSubmit={(e) => void handleSaveAccessUserSubmit(e)}
+                      className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+                    >
+                      <div className="md:col-span-3">
+                        <label
+                          htmlFor="usuario-gmail-input"
+                          className="block text-xs font-semibold text-gray-400 mb-1.5"
+                        >
+                          E-mail Gmail
+                        </label>
+                        <input
+                          id="usuario-gmail-input"
+                          type="email"
+                          required
+                          value={newUserEmail}
+                          onChange={(e) => setNewUserEmail(e.target.value)}
+                          placeholder="ex.: cliente@gmail.com"
+                          className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-emerald-400"
+                        />
+                      </div>
+
+                      <div className="md:col-span-3">
+                        <label
+                          htmlFor="usuario-nome-input"
+                          className="block text-xs font-semibold text-gray-400 mb-1.5"
+                        >
+                          Nome / identificação
+                        </label>
+                        <input
+                          id="usuario-nome-input"
+                          type="text"
+                          required
+                          value={newUserName}
+                          onChange={(e) => setNewUserName(e.target.value)}
+                          placeholder="Nome / identificação"
+                          className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-emerald-400"
+                        />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label
+                          htmlFor="usuario-empresa-select"
+                          className="block text-xs font-semibold text-gray-400 mb-1.5"
+                        >
+                          Empresa
+                        </label>
+                        <select
+                          id="usuario-empresa-select"
+                          value={isMaster ? newUserCompanyId : accessProfile?.companyId || ''}
+                          disabled={!isMaster}
+                          onChange={(e) => setNewUserCompanyId(e.target.value)}
+                          className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2.5 text-sm text-white disabled:opacity-70 focus:outline-none focus:border-emerald-400"
+                        >
+                          {isMaster && <option value={INDIVIDUAL_TENANT_ID}>Individual</option>}
+                          {visibleCompanies.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label
+                          htmlFor="usuario-papel-select"
+                          className="block text-xs font-semibold text-gray-400 mb-1.5"
+                        >
+                          Nível de Acesso
+                        </label>
+                        <select
+                          id="usuario-papel-select"
+                          value={isMaster ? newUserRole : 'secundario'}
+                          disabled={!isMaster}
+                          onChange={(e) => setNewUserRole(e.target.value as CompanyUserRole)}
+                          className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2.5 text-sm text-white disabled:opacity-70 focus:outline-none focus:border-emerald-400"
+                        >
+                          <option value="secundario">Secundário</option>
+                          {isMaster && (
+                            <option value="principal">Administrador Principal</option>
+                          )}
+                        </select>
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <button
+                          type="submit"
+                          disabled={savingAccessUser}
+                          className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                        >
+                          <i className="fa-solid fa-plus" />{' '}
+                          {savingAccessUser ? 'Liberando...' : 'Liberar'}
+                        </button>
+                      </div>
+                    </form>
+
+                    <div className="rounded-xl border border-white/10 bg-[#0B0C0E]/60 divide-y divide-white/10 overflow-hidden">
+                      {isMaster &&
+                        (userCompanyFilter === 'all' ||
+                          userCompanyFilter === INDIVIDUAL_TENANT_ID) && (
+                          <div className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <i className="fa-solid fa-crown text-amber-400 text-sm shrink-0" />
+                              <div className="min-w-0">
+                                <p className="text-sm font-bold text-white truncate">
+                                  {OWNER_ADMIN_EMAIL}
+                                </p>
+                                <p className="text-xs text-gray-400 truncate">
+                                  Proprietário Master (Desenvolvedor) — invisível nas listas dos clientes
+                                </p>
+                              </div>
+                            </div>
+                            <span className="px-3 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-bold shrink-0">
+                              Master
+                            </span>
+                          </div>
+                        )}
+
+                      {filteredAccessUsers.length === 0 ? (
+                        <div className="px-4 py-5 text-center text-xs sm:text-sm text-gray-400">
+                          Nenhum e-mail encontrado neste filtro.
+                        </div>
+                      ) : (
+                        filteredAccessUsers.map((userItem) => {
+                          const resolvedCompanyName =
+                            userItem.companyId === INDIVIDUAL_TENANT_ID
+                              ? 'Individual'
+                              : companies.find((c) => c.id === userItem.companyId)?.name ||
+                                userItem.companyName;
+                          const canDelete =
+                            Boolean(onDeleteAccessUser) &&
+                            (isMaster ||
+                              (userItem.role === 'secundario' &&
+                                userItem.email.toLowerCase() !==
+                                  (cloudUserEmail || '').toLowerCase()));
+                          const isConfirmingRemove =
+                            confirmDeleteUserEmail === userItem.email;
+
+                          return (
+                            <div
+                              key={userItem.email}
+                              className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 flex items-center justify-center shrink-0">
+                                  <i className="fa-solid fa-user-check text-xs" />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-sm font-bold text-white truncate">
+                                    {userItem.email}
+                                  </p>
+                                  <p className="text-xs text-gray-400 truncate">
+                                    {userItem.name} ·{' '}
+                                    <span className="text-gray-300 font-medium">
+                                      {resolvedCompanyName}
+                                    </span>
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span
+                                  className={`px-3 py-1 rounded-lg text-xs font-bold border ${
+                                    userItem.role === 'principal'
+                                      ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                                      : 'bg-white/5 border-white/10 text-gray-300'
+                                  }`}
+                                >
+                                  {userItem.role === 'principal'
+                                    ? 'Administrador Principal'
+                                    : 'Secundário'}
+                                </span>
+
+                                {canDelete &&
+                                  (isConfirmingRemove ? (
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          void onDeleteAccessUser?.(userItem.email);
+                                          setConfirmDeleteUserEmail(null);
+                                        }}
+                                        className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition cursor-pointer"
+                                      >
+                                        Remover
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteUserEmail(null)}
+                                        className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-gray-300 text-xs font-semibold transition cursor-pointer"
+                                      >
+                                        Cancelar
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteUserEmail(userItem.email)}
+                                      title="Remover acesso deste Gmail"
+                                      className="w-8 h-8 rounded-lg bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+                                    >
+                                      <i className="fa-solid fa-trash-can text-xs" />
+                                    </button>
+                                  ))}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                </>
               )}
             </div>
           )}

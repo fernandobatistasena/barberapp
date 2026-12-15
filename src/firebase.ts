@@ -8,6 +8,8 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import { INDIVIDUAL_TENANT_ID } from './data/defaultState';
+import { AccessSessionInfo } from './types/barber';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -89,15 +91,54 @@ export async function signOutFirebase(): Promise<void> {
   await signOut(auth);
 }
 
-export async function checkIsFirebaseAdmin(user: User | null): Promise<boolean> {
-  if (!user || !user.emailVerified) return false;
-  if (user.email?.toLowerCase() === OWNER_ADMIN_EMAIL) return true;
-  try {
-    const adminDoc = await getDoc(doc(db, 'admins', user.uid));
-    return adminDoc.exists();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `admins/${user.uid}`);
+export async function resolveFirebaseAccess(
+  user: User | null
+): Promise<AccessSessionInfo | null> {
+  if (!user || !user.emailVerified || !user.email) return null;
+  const emailLower = user.email.trim().toLowerCase();
+
+  if (emailLower === OWNER_ADMIN_EMAIL) {
+    return {
+      role: 'master',
+      companyId: INDIVIDUAL_TENANT_ID,
+      companyName: 'Meu Ambiente Pessoal (Master)',
+      email: emailLower,
+      name: user.displayName || 'Proprietário Master',
+    };
   }
+
+  try {
+    const accessDoc = await getDoc(doc(db, 'access_users', emailLower));
+    if (accessDoc.exists()) {
+      const d = accessDoc.data();
+      return {
+        role: d.role === 'principal' ? 'principal' : 'secundario',
+        companyId: String(d.companyId || INDIVIDUAL_TENANT_ID),
+        companyName: String(d.companyName || 'Empresa'),
+        email: emailLower,
+        name: String(d.name || user.displayName || emailLower),
+      };
+    }
+
+    const legacyAdminDoc = await getDoc(doc(db, 'admins', user.uid));
+    if (legacyAdminDoc.exists()) {
+      return {
+        role: 'secundario',
+        companyId: INDIVIDUAL_TENANT_ID,
+        companyName: 'Meu Ambiente Pessoal',
+        email: emailLower,
+        name: user.displayName || emailLower,
+      };
+    }
+    return null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `access_users/${emailLower}`);
+  }
+}
+
+export async function checkIsFirebaseAdmin(user: User | null): Promise<boolean> {
+  const access = await resolveFirebaseAccess(user);
+  return access !== null;
 }
 
 export function getSlotDocId(barberId: string, date: string, time: string): string {

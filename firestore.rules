@@ -12,6 +12,10 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidEmailDocId(emailKey) {
+      return emailKey is string && emailKey.size() >= 5 && emailKey.size() <= 160 && emailKey.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
     function isValidPhoneKey(phoneDigits) {
       return phoneDigits is string && phoneDigits.size() >= 8 && phoneDigits.size() <= 15 && phoneDigits.matches('^[0-9]+$');
     }
@@ -32,11 +36,35 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isMaster() {
+      return isVerifiedUser() && request.auth.token.email.lower() == 'fernandobatistasena@gmail.com';
+    }
+
+    function hasAccessDoc() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/access_users/$(request.auth.token.email.lower()));
+    }
+
+    function accessDoc() {
+      return get(/databases/$(database)/documents/access_users/$(request.auth.token.email.lower())).data;
+    }
+
+    function isIndividualStaff() {
+      return hasAccessDoc() && accessDoc().companyId == 'individual';
+    }
+
     function isAdmin() {
-      return isVerifiedUser() && (
-        request.auth.token.email == 'fernandobatistasena@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isMaster() ||
+        isIndividualStaff() ||
+        (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isCompanyStaff(companyId) {
+      return isMaster() || (hasAccessDoc() && accessDoc().companyId == companyId);
+    }
+
+    function isCompanyPrincipal(companyId) {
+      return isMaster() || (hasAccessDoc() && accessDoc().companyId == companyId && accessDoc().role == 'principal');
     }
 
     function isValidDateStr(d) {
@@ -52,6 +80,39 @@ service cloud.firestore {
     }
 
     // --- Validation Blueprints ---
+    function isValidCompany(data, docId) {
+      return data.keys().hasAll(['id', 'name', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'ownerEmail', 'ownerName', 'createdAt', 'updatedAt']) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        data.id != 'individual' &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 160)) &&
+        (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidAccessUser(data, docId) {
+      return data.keys().hasAll([
+          'id', 'email', 'name', 'companyId', 'companyName', 'role', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'email', 'name', 'companyId', 'companyName', 'role', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == docId &&
+        isValidEmailDocId(data.id) &&
+        data.email == docId &&
+        docId != 'fernandobatistasena@gmail.com' &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        (data.companyId == 'individual' || isValidId(data.companyId)) &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 120 &&
+        data.role in ['principal', 'secundario'] &&
+        (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 160)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
     function isValidShopPublic(data) {
       return data.keys().hasAll([
           'name', 'slogan', 'phone', 'logo', 'cep', 'street', 'number',
@@ -319,7 +380,288 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
-    // --- Collection Rules ---
+    // --- Multi-Tenant Registry & Access Control ---
+
+    match /companies/{companyId} {
+      allow get: if isMaster() || (isValidId(companyId) && isCompanyStaff(companyId));
+      allow list: if isMaster() || (hasAccessDoc() && existing().id == accessDoc().companyId);
+      allow create: if isMaster() && isValidId(companyId) && isValidCompany(incoming(), companyId) &&
+        incoming().createdAt == request.time;
+      allow update: if isMaster() && isValidId(companyId) && isValidCompany(incoming(), companyId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ownerEmail', 'ownerName', 'updatedAt']);
+      allow delete: if isMaster() && isValidId(companyId);
+
+      // Isolated Company Subcollections
+      match /shop_public/{docId} {
+        allow get: if isValidId(companyId) && isValidId(docId);
+        allow list: if false;
+        allow create: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(docId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)) &&
+          isValidShopPublic(incoming());
+        allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(docId) &&
+          isValidShopPublic(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'slogan', 'phone', 'logo', 'cep', 'street', 'number',
+            'neighborhood', 'city', 'state', 'mapsUrl', 'hours', 'initialized', 'updatedAt'
+          ]);
+        allow delete: if isMaster() && isValidId(companyId) && isValidId(docId);
+      }
+
+      match /shop_private/{docId} {
+        allow get: if isValidId(companyId) && isValidId(docId) && isCompanyStaff(companyId);
+        allow list: if false;
+        allow create: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(docId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)) &&
+          isValidShopPrivate(incoming());
+        allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(docId) &&
+          isValidShopPrivate(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'adminUser', 'adminPass', 'expenseCategories', 'incomeCategories', 'updatedAt'
+          ]);
+        allow delete: if isMaster() && isValidId(companyId) && isValidId(docId);
+      }
+
+      match /services/{serviceId} {
+        allow get: if isValidId(companyId) && isValidId(serviceId);
+        allow list: if isCompanyStaff(companyId) || existing().price >= 0;
+        allow create: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(serviceId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)) &&
+          isValidService(incoming(), serviceId);
+        allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(serviceId) &&
+          isValidService(incoming(), serviceId) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'price', 'duration', 'desc', 'updatedAt']);
+        allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(serviceId);
+      }
+
+      match /barbers/{barberId} {
+        allow get: if isValidId(companyId) && isValidId(barberId);
+        allow list: if isCompanyStaff(companyId) || existing().active == true;
+        allow create: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(barberId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)) &&
+          isValidBarber(incoming(), barberId);
+        allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(barberId) &&
+          isValidBarber(incoming(), barberId) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'commission', 'active', 'updatedAt']);
+        allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(barberId);
+      }
+
+      match /barber_absences/{absenceId} {
+        allow get: if isValidId(companyId) && isValidId(absenceId);
+        allow list: if isCompanyStaff(companyId) || existing().endDate >= '';
+        allow create: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(absenceId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)) &&
+          isValidBarberAbsence(incoming(), absenceId);
+        allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(absenceId) &&
+          isValidBarberAbsence(incoming(), absenceId) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'barberId', 'barberName', 'startDate', 'endDate',
+            'periodType', 'startTime', 'endTime', 'reason', 'updatedAt'
+          ]);
+        allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(absenceId);
+      }
+
+      match /busy_slots/{slotId} {
+        allow get: if isValidId(companyId) && isValidId(slotId);
+        allow list: if existing().status in ['Aguardando', 'Confirmado', 'Em Atendimento', 'Concluído'];
+        allow create: if isValidId(companyId) && isValidId(slotId) &&
+          isValidBusySlot(incoming()) &&
+          slotId == incoming().barberId + '_' + incoming().date + '_' + incoming().time[0:2] + '-' + incoming().time[3:5] &&
+          exists(/databases/$(database)/documents/companies/$(companyId)/barbers/$(incoming().barberId)) &&
+          (isCompanyStaff(companyId) || (incoming().status in ['Aguardando', 'Confirmado'] && !exists(/databases/$(database)/documents/companies/$(companyId)/busy_slots/$(slotId))));
+        allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(slotId) &&
+          isValidBusySlot(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['barberId', 'date', 'time', 'status', 'duration', 'bookingId']);
+        allow delete: if isCompanyStaff(companyId) || (
+          isValidId(companyId) &&
+          isValidId(slotId) &&
+          existing().bookingId is string &&
+          isValidId(existing().bookingId) &&
+          existsAfter(/databases/$(database)/documents/companies/$(companyId)/public_cancellations/$(existing().bookingId))
+        );
+      }
+
+      match /public_bookings/{bookingId} {
+        allow get: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(bookingId);
+        allow list: if isCompanyStaff(companyId);
+        allow create: if isValidId(companyId) && isValidId(bookingId) &&
+          isValidPublicBooking(incoming(), bookingId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)/services/$(incoming().serviceId)) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)/barbers/$(incoming().barberId));
+        allow update: if false;
+        allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(bookingId);
+      }
+
+      match /public_cancellations/{bookingId} {
+        allow get: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(bookingId);
+        allow list: if isCompanyStaff(companyId);
+        allow create: if isValidId(companyId) && isValidId(bookingId) &&
+          isValidPublicCancellation(incoming(), bookingId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)/client_histories/$(incoming().phoneDigits)/appointments/$(bookingId)) &&
+          getAfter(/databases/$(database)/documents/companies/$(companyId)/client_histories/$(incoming().phoneDigits)/appointments/$(bookingId)).data.status == 'Cancelado';
+        allow update: if false;
+        allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(bookingId);
+      }
+
+      match /client_histories/{phoneDigits}/appointments/{apptId} {
+        allow get: if (isCompanyStaff(companyId) && isValidId(apptId)) || (isValidPhoneKey(phoneDigits) && isValidId(apptId));
+        allow list: if isCompanyStaff(companyId) || isValidPhoneKey(phoneDigits);
+        allow create: if isValidId(companyId) && isValidPhoneKey(phoneDigits) && isValidId(apptId) &&
+          isValidClientHistoryAppt(incoming(), apptId) && (
+          isCompanyStaff(companyId) || (
+            incoming().status in ['Aguardando', 'Confirmado'] &&
+            exists(/databases/$(database)/documents/companies/$(companyId)/services/$(incoming().serviceId)) &&
+            exists(/databases/$(database)/documents/companies/$(companyId)/barbers/$(incoming().barberId))
+          )
+        );
+        allow update: if isValidId(companyId) && isValidPhoneKey(phoneDigits) && isValidId(apptId) &&
+          isValidClientHistoryAppt(incoming(), apptId) &&
+          incoming().id == existing().id && (
+          isCompanyStaff(companyId) || (
+            existing().status in ['Aguardando', 'Confirmado', 'Em Atendimento'] &&
+            incoming().status == 'Cancelado' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+        allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(apptId);
+      }
+
+      match /clients/{clientId} {
+        allow get: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(clientId);
+        allow list: if isCompanyStaff(companyId);
+        allow create: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(clientId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)) &&
+          isValidClient(incoming(), clientId);
+        allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(clientId) &&
+          isValidClient(incoming(), clientId) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'visits', 'lastVisit', 'updatedAt']);
+        allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(clientId);
+      }
+
+      match /appointments/{apptId} {
+        allow get: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(apptId);
+        allow list: if isCompanyStaff(companyId);
+        allow create: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(apptId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)) &&
+          isValidAppointment(incoming(), apptId);
+        allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(apptId) &&
+          isValidAppointment(incoming(), apptId) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'clientId', 'clientName', 'clientPhone', 'serviceId', 'serviceName', 'price', 'duration',
+            'barberId', 'barberName', 'date', 'time', 'notes', 'status',
+            'payment', 'bankAccountId', 'bankAccountName', 'updatedAt'
+          ]);
+        allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(apptId);
+      }
+
+      match /bank_accounts/{accountId} {
+        allow get: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(accountId);
+        allow list: if isCompanyStaff(companyId);
+        allow create: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(accountId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)) &&
+          isValidBankAccount(incoming(), accountId);
+        allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(accountId) &&
+          isValidBankAccount(incoming(), accountId) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'balance', 'updatedAt']);
+        allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(accountId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(expenseId);
+        allow list: if isCompanyStaff(companyId);
+        allow create: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(expenseId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)) &&
+          isValidExpense(incoming(), expenseId);
+        allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(expenseId) &&
+          isValidExpense(incoming(), expenseId) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'description', 'category', 'amount', 'dueDate', 'status',
+            'paidDate', 'bankAccountId', 'bankAccountName', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(expenseId);
+      }
+
+      match /financial_entries/{entryId} {
+        allow get: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(entryId);
+        allow list: if isCompanyStaff(companyId);
+        allow create: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(entryId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)) &&
+          isValidFinancialEntry(incoming(), entryId);
+        allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(entryId) &&
+          isValidFinancialEntry(incoming(), entryId) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'type', 'description', 'category', 'amount', 'date',
+            'payment', 'bankAccountId', 'bankAccountName', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(entryId);
+      }
+    }
+
+    match /access_users/{emailKey} {
+      allow get: if isMaster() ||
+        (isVerifiedUser() && isValidEmailDocId(emailKey) && request.auth.token.email.lower() == emailKey) ||
+        (isValidEmailDocId(emailKey) && isCompanyPrincipal(existing().companyId));
+      allow list: if isMaster() || (
+        hasAccessDoc() &&
+        accessDoc().role == 'principal' &&
+        existing().companyId == accessDoc().companyId
+      );
+      allow create: if isVerifiedUser() &&
+        isValidEmailDocId(emailKey) &&
+        isValidAccessUser(incoming(), emailKey) &&
+        incoming().createdAt == request.time &&
+        (
+          (
+            isMaster() &&
+            (
+              incoming().companyId == 'individual' ||
+              exists(/databases/$(database)/documents/companies/$(incoming().companyId)) ||
+              existsAfter(/databases/$(database)/documents/companies/$(incoming().companyId))
+            )
+          ) ||
+          (
+            isCompanyPrincipal(incoming().companyId) &&
+            incoming().companyId != 'individual' &&
+            incoming().role == 'secundario' &&
+            exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidEmailDocId(emailKey) &&
+        isValidAccessUser(incoming(), emailKey) &&
+        incoming().id == existing().id &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isMaster() ||
+          (
+            isCompanyPrincipal(existing().companyId) &&
+            incoming().companyId == existing().companyId &&
+            existing().role == 'secundario' &&
+            incoming().role == 'secundario'
+          )
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'companyId', 'companyName', 'role', 'updatedAt'
+        ]);
+      allow delete: if isMaster() || (
+        isValidEmailDocId(emailKey) &&
+        isCompanyPrincipal(existing().companyId) &&
+        existing().role == 'secundario'
+      );
+    }
+
+    // --- Root Collection Rules (Master Personal Environment / Individual) ---
 
     match /shop_public/{docId} {
       allow get: if isValidId(docId);

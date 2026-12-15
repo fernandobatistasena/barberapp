@@ -173,7 +173,36 @@ export type AdminTab =
   | 'ausencias'
   | 'clientes'
   | 'financeiro'
+  | 'empresas'
   | 'configuracoes';
+
+export type CompanyUserRole = 'principal' | 'secundario';
+export type UserAccessRole = 'master' | CompanyUserRole;
+
+export interface CompanyItem {
+  id: string;
+  name: string;
+  ownerEmail?: string;
+  ownerName?: string;
+}
+
+export interface CompanyAccessUser {
+  id: string;
+  email: string;
+  name: string;
+  companyId: string;
+  companyName: string;
+  role: CompanyUserRole;
+  createdBy?: string;
+}
+
+export interface AccessSessionInfo {
+  role: UserAccessRole;
+  companyId: string;
+  companyName: string;
+  email: string;
+  name: string;
+}
 
 export interface ToastMessage {
   id: string;

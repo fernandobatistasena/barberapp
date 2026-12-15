@@ -789,16 +789,105 @@
         }
       },
       "required": ["id", "phoneDigits", "slotId", "createdAt"]
+    },
+    "Company": {
+      "title": "Company",
+      "description": "Isolated tenant company / barbershop workspace created by the Master owner.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "ownerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "createdAt", "updatedAt"]
+    },
+    "AccessUser": {
+      "title": "AccessUser",
+      "description": "Google account permission record assigning a Gmail address to an isolated company or individual workspace.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "companyId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["principal", "secundario"]
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "email", "name", "companyId", "companyName", "role", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
+    "/companies/{companyId}": {
+      "schema": { "$ref": "#/entities/Company" },
+      "description": "Isolated tenant companies registry."
+    },
+    "/access_users/{emailKey}": {
+      "schema": { "$ref": "#/entities/AccessUser" },
+      "description": "Role-based Gmail access registry scoped per company."
+    },
     "/shop_public/{docId}": {
       "schema": { "$ref": "#/entities/ShopPublic" },
-      "description": "Public shop profile, address, and business hours."
+      "description": "Public shop profile, address, and business hours (Master personal environment)."
     },
     "/shop_private/{docId}": {
       "schema": { "$ref": "#/entities/ShopPrivate" },
-      "description": "Admin-only credentials and income/expense category lists."
+      "description": "Admin-only credentials and income/expense category lists (Master personal environment)."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
@@ -806,15 +895,15 @@
     },
     "/services/{serviceId}": {
       "schema": { "$ref": "#/entities/Service" },
-      "description": "Barbershop services catalog."
+      "description": "Barbershop services catalog (Master personal environment)."
     },
     "/barbers/{barberId}": {
       "schema": { "$ref": "#/entities/Barber" },
-      "description": "Barbershop team members."
+      "description": "Barbershop team members (Master personal environment)."
     },
     "/barber_absences/{absenceId}": {
       "schema": { "$ref": "#/entities/BarberAbsence" },
-      "description": "Barber absence / time-off periods."
+      "description": "Barber absence / time-off periods (Master personal environment)."
     },
     "/busy_slots/{slotId}": {
       "schema": { "$ref": "#/entities/BusySlot" },
@@ -851,6 +940,62 @@
     "/financial_entries/{entryId}": {
       "schema": { "$ref": "#/entities/FinancialEntry" },
       "description": "Admin-only manual ledger entries."
+    },
+    "/companies/{companyId}/shop_public/{docId}": {
+      "schema": { "$ref": "#/entities/ShopPublic" },
+      "description": "Company-isolated public shop profile, address, and business hours."
+    },
+    "/companies/{companyId}/shop_private/{docId}": {
+      "schema": { "$ref": "#/entities/ShopPrivate" },
+      "description": "Company-isolated admin credentials and income/expense categories."
+    },
+    "/companies/{companyId}/services/{serviceId}": {
+      "schema": { "$ref": "#/entities/Service" },
+      "description": "Company-isolated services catalog."
+    },
+    "/companies/{companyId}/barbers/{barberId}": {
+      "schema": { "$ref": "#/entities/Barber" },
+      "description": "Company-isolated team members."
+    },
+    "/companies/{companyId}/barber_absences/{absenceId}": {
+      "schema": { "$ref": "#/entities/BarberAbsence" },
+      "description": "Company-isolated barber absence periods."
+    },
+    "/companies/{companyId}/busy_slots/{slotId}": {
+      "schema": { "$ref": "#/entities/BusySlot" },
+      "description": "Company-isolated non-PII occupied schedule slots."
+    },
+    "/companies/{companyId}/public_bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/PublicBooking" },
+      "description": "Company-isolated public booking queue."
+    },
+    "/companies/{companyId}/public_cancellations/{bookingId}": {
+      "schema": { "$ref": "#/entities/PublicCancellation" },
+      "description": "Company-isolated public cancellation queue."
+    },
+    "/companies/{companyId}/client_histories/{phoneDigits}/appointments/{apptId}": {
+      "schema": { "$ref": "#/entities/ClientHistoryAppointment" },
+      "description": "Company-isolated phone-scoped client history."
+    },
+    "/companies/{companyId}/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/Client" },
+      "description": "Company-isolated customer directory."
+    },
+    "/companies/{companyId}/appointments/{apptId}": {
+      "schema": { "$ref": "#/entities/Appointment" },
+      "description": "Company-isolated appointments list."
+    },
+    "/companies/{companyId}/bank_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/BankAccount" },
+      "description": "Company-isolated bank accounts and cash drawer."
+    },
+    "/companies/{companyId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Company-isolated accounts payable."
+    },
+    "/companies/{companyId}/financial_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/FinancialEntry" },
+      "description": "Company-isolated manual financial ledger entries."
     }
   }
 }

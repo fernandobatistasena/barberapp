@@ -12,6 +12,7 @@ import {
   formatBRL,
   formatPhoneInput,
   generateTimeSlots,
+  getEffectiveBarberHours,
   getTodayStr,
   normalizePhoneDigits,
   safeSession,
@@ -41,6 +42,7 @@ interface ClientPortalProps {
     barber: BarberItem;
     date: string;
     time: string;
+    whatsappConsent: boolean;
   }) => AppointmentItem;
   onCancelClientAppointment: (appt: ClientHistoryItem) => Promise<void> | void;
 }
@@ -83,6 +85,7 @@ export function ClientPortal({
     formatPhoneInput(initialSessionPhone || initialSavedPhone)
   );
   const [clientNotes, setClientNotes] = useState('');
+  const [whatsappConsent, setWhatsappConsent] = useState(true);
   const [confirmedAppt, setConfirmedAppt] = useState<AppointmentItem | null>(null);
 
   const activePhoneDigits = useMemo(
@@ -257,6 +260,7 @@ export function ClientPortal({
       barber: draft.barber,
       date: draft.date,
       time: draft.time,
+      whatsappConsent,
     });
     setConfirmedAppt(appt);
     setStep(5);
@@ -266,6 +270,7 @@ export function ClientPortal({
     setDraft({ service: null, barber: null, date: todayStr, time: null });
     setClientPhone(activePhone || '');
     setClientNotes('');
+    setWhatsappConsent(true);
     setConfirmedAppt(null);
     setPortalView('booking');
     setStep(1);
@@ -294,14 +299,15 @@ export function ClientPortal({
 
     const [y, m, d] = dateVal.split('-').map(Number);
     const dayIndex = new Date(y, m - 1, d).getDay();
-    const schedule = s.hours[dayIndex];
+    const effectiveHours = getEffectiveBarberHours(draft.barber, s.hours);
+    const schedule = effectiveHours[dayIndex];
 
     if (!schedule || !schedule.open) {
       return {
         statusNode: (
           <span className="text-red-400 font-semibold">
-            <i className="fa-solid fa-door-closed mr-1" /> Barbearia fechada neste dia (
-            {schedule ? schedule.day : ''}). Escolha outra data.
+            <i className="fa-solid fa-door-closed mr-1" /> Sem expediente para {draft.barber.name}{' '}
+            neste dia ({schedule ? schedule.day : ''}). Escolha outra data.
           </span>
         ),
         absenceBanner: null,
@@ -330,7 +336,10 @@ export function ClientPortal({
     state.appointments
       .filter(
         (a) =>
-          a.date === dateVal && a.barberId === draft.barber?.id && a.status !== 'Cancelado'
+          a.date === dateVal &&
+          a.barberId === draft.barber?.id &&
+          a.status !== 'Cancelado' &&
+          a.status !== 'Faltou'
       )
       .forEach((a) => {
         seenIds.add(a.id);
@@ -343,7 +352,12 @@ export function ClientPortal({
       });
 
     busySlots
-      .filter((sItem) => sItem.date === dateVal && sItem.barberId === draft.barber?.id)
+      .filter(
+        (sItem) =>
+          sItem.date === dateVal &&
+          sItem.barberId === draft.barber?.id &&
+          sItem.status !== 'Faltou'
+      )
       .forEach((sItem) => {
         if (sItem.bookingId && seenIds.has(sItem.bookingId)) return;
         const startMin = timeToMinutes(sItem.time);
@@ -673,16 +687,17 @@ export function ClientPortal({
                   const canCancel =
                     item.status === 'Aguardando' ||
                     item.status === 'Confirmado' ||
+                    item.status === 'Cliente Chegou' ||
                     item.status === 'Em Atendimento';
                   const statusBadge =
                     item.status === 'Concluído'
                       ? 'bg-emerald-500/15 text-emerald-400'
-                      : item.status === 'Cancelado'
+                      : item.status === 'Cancelado' || item.status === 'Faltou'
                         ? 'bg-red-500/15 text-red-400'
                         : item.status === 'Aguardando'
                           ? 'bg-amber-500/15 text-amber-300'
-                          : item.status === 'Em Atendimento'
-                            ? 'bg-sky-500/15 text-sky-400'
+                          : item.status === 'Cliente Chegou'
+                            ? 'bg-violet-500/15 text-violet-300'
                             : 'bg-sky-500/15 text-sky-400';
 
                   return (
@@ -984,7 +999,7 @@ export function ClientPortal({
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-gray-400 mb-1.5">
+                      <label htmlFor="booking-client-notes" className="block text-xs font-semibold text-gray-400 mb-1.5">
                         Observações (opcional)
                       </label>
                       <input
@@ -996,6 +1011,25 @@ export function ClientPortal({
                         className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-amber-500"
                       />
                     </div>
+                    <label
+                      htmlFor="booking-whatsapp-consent"
+                      className="flex items-start gap-2.5 p-3 rounded-xl bg-[#0B0C0E] border border-white/10 text-xs text-gray-300 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        id="booking-whatsapp-consent"
+                        checked={whatsappConsent}
+                        onChange={(e) => setWhatsappConsent(e.target.checked)}
+                        className="mt-0.5 accent-amber-500 rounded"
+                      />
+                      <span>
+                        <strong className="text-white block">
+                          Consentimento de mensagens via WhatsApp
+                        </strong>
+                        Autorizo receber confirmação e lembrete de horário deste atendimento pelo
+                        WhatsApp informado.
+                      </span>
+                    </label>
                     <button
                       type="submit"
                       className="w-full py-3.5 rounded-xl gold-gradient text-black font-bold text-sm sm:text-base shadow-lg shadow-amber-500/20 hover:brightness-110 transition cursor-pointer"

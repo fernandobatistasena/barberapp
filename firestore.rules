@@ -144,7 +144,7 @@ service cloud.firestore {
           'adminUser', 'adminPass', 'expenseCategories', 'incomeCategories', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'adminUser', 'adminPass', 'expenseCategories', 'incomeCategories', 'updatedAt'
+          'adminUser', 'adminPass', 'expenseCategories', 'incomeCategories', 'whatsappSettings', 'updatedAt'
         ]) &&
         data.adminUser is string && data.adminUser.size() >= 1 && data.adminUser.size() <= 80 &&
         data.adminPass is string && data.adminPass.size() >= 1 && data.adminPass.size() <= 80 &&
@@ -152,6 +152,7 @@ service cloud.firestore {
         data.expenseCategories[0] is string &&
         data.incomeCategories is list && data.incomeCategories.size() >= 1 && data.incomeCategories.size() <= 60 &&
         data.incomeCategories[0] is string &&
+        (!('whatsappSettings' in data) || data.whatsappSettings is map) &&
         data.updatedAt == request.time;
     }
 
@@ -177,13 +178,18 @@ service cloud.firestore {
 
     function isValidBarber(data, docId) {
       return data.keys().hasAll(['id', 'name', 'role', 'commission', 'active', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'role', 'commission', 'active', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'role', 'commission', 'active', 'phone', 'email', 'workHours', 'updatedAt'
+        ]) &&
         data.id == docId &&
         isValidId(data.id) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.role is string && data.role.size() <= 120 &&
         data.commission is number && data.commission >= 0 && data.commission <= 100 &&
         data.active is bool &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        (!('workHours' in data) || (data.workHours is list && data.workHours.size() <= 7)) &&
         data.updatedAt == request.time;
     }
 
@@ -193,13 +199,14 @@ service cloud.firestore {
           'periodType', 'startTime', 'endTime', 'reason', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'barberId', 'barberName', 'startDate', 'endDate',
+          'id', 'barberId', 'barberName', 'absenceType', 'startDate', 'endDate',
           'periodType', 'startTime', 'endTime', 'reason', 'updatedAt'
         ]) &&
         data.id == docId &&
         isValidId(data.id) &&
         isValidId(data.barberId) &&
         data.barberName is string && data.barberName.size() >= 1 && data.barberName.size() <= 120 &&
+        (!('absenceType' in data) || data.absenceType in ['Folga', 'Férias', 'Bloqueio']) &&
         isValidDateStr(data.startDate) &&
         isValidDateStr(data.endDate) &&
         data.endDate >= data.startDate &&
@@ -216,7 +223,7 @@ service cloud.firestore {
         isValidId(data.barberId) &&
         isValidDateStr(data.date) &&
         isValidTimeStr(data.time) &&
-        data.status in ['Aguardando', 'Confirmado', 'Em Atendimento', 'Concluído'] &&
+        data.status in ['Aguardando', 'Confirmado', 'Cliente Chegou', 'Em Atendimento', 'Concluído', 'Faltou'] &&
         (!('duration' in data) || (data.duration is number && data.duration >= 5 && data.duration <= 600)) &&
         (!('bookingId' in data) || isValidId(data.bookingId)) &&
         data.createdAt == request.time;
@@ -229,7 +236,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'clientName', 'clientPhone', 'serviceId', 'serviceName',
-          'price', 'duration', 'barberId', 'barberName', 'date', 'time', 'notes', 'createdAt'
+          'price', 'duration', 'barberId', 'barberName', 'date', 'time', 'notes', 'whatsappConsent', 'createdAt'
         ]) &&
         data.id == docId &&
         isValidId(data.id) &&
@@ -244,6 +251,7 @@ service cloud.firestore {
         isValidDateStr(data.date) &&
         isValidTimeStr(data.time) &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        (!('whatsappConsent' in data) || data.whatsappConsent is bool) &&
         data.createdAt == request.time;
     }
 
@@ -264,7 +272,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'clientName', 'serviceId', 'serviceName', 'price', 'duration',
-          'barberId', 'barberName', 'date', 'time', 'notes', 'status', 'payment', 'updatedAt'
+          'barberId', 'barberName', 'date', 'time', 'notes', 'status', 'payment', 'whatsappConsent', 'updatedAt'
         ]) &&
         data.id == docId &&
         isValidId(data.id) &&
@@ -278,20 +286,27 @@ service cloud.firestore {
         isValidDateStr(data.date) &&
         isValidTimeStr(data.time) &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
-        data.status in ['Aguardando', 'Confirmado', 'Em Atendimento', 'Concluído', 'Cancelado'] &&
+        data.status in ['Aguardando', 'Confirmado', 'Cliente Chegou', 'Em Atendimento', 'Concluído', 'Faltou', 'Cancelado'] &&
         isValidPayment(data.payment) &&
+        (!('whatsappConsent' in data) || data.whatsappConsent is bool) &&
         data.updatedAt == request.time;
     }
 
     function isValidClient(data, docId) {
       return data.keys().hasAll(['id', 'name', 'phone', 'visits', 'lastVisit', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'phone', 'visits', 'lastVisit', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'phone', 'visits', 'lastVisit',
+          'whatsappConsent', 'whatsappConsentAt', 'notes', 'updatedAt'
+        ]) &&
         data.id == docId &&
         isValidId(data.id) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 30 &&
         data.visits is number && data.visits >= 0 && data.visits <= 100000 &&
         data.lastVisit is string && data.lastVisit.size() <= 20 &&
+        (!('whatsappConsent' in data) || data.whatsappConsent is bool) &&
+        (!('whatsappConsentAt' in data) || (data.whatsappConsentAt is string && data.whatsappConsentAt.size() <= 40)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
         data.updatedAt == request.time;
     }
 
@@ -302,8 +317,10 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'clientId', 'clientName', 'clientPhone', 'serviceId', 'serviceName',
-          'price', 'duration', 'barberId', 'barberName', 'date', 'time', 'notes', 'status',
-          'payment', 'bankAccountId', 'bankAccountName', 'updatedAt'
+          'price', 'finalPrice', 'commissionRate', 'commissionAmount', 'duration',
+          'barberId', 'barberName', 'date', 'time', 'notes', 'status',
+          'payment', 'bankAccountId', 'bankAccountName',
+          'whatsappConsent', 'arrivedAt', 'startedAt', 'completedAt', 'updatedAt'
         ]) &&
         data.id == docId &&
         isValidId(data.id) &&
@@ -313,16 +330,23 @@ service cloud.firestore {
         isValidId(data.serviceId) &&
         data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 120 &&
         data.price is number && data.price >= 0 && data.price <= 100000 &&
+        (!('finalPrice' in data) || (data.finalPrice is number && data.finalPrice >= 0 && data.finalPrice <= 100000)) &&
+        (!('commissionRate' in data) || (data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 100)) &&
+        (!('commissionAmount' in data) || (data.commissionAmount is number && data.commissionAmount >= 0 && data.commissionAmount <= 100000)) &&
         (!('duration' in data) || (data.duration is number && data.duration >= 5 && data.duration <= 600)) &&
         isValidId(data.barberId) &&
         data.barberName is string && data.barberName.size() >= 1 && data.barberName.size() <= 120 &&
         isValidDateStr(data.date) &&
         isValidTimeStr(data.time) &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
-        data.status in ['Aguardando', 'Confirmado', 'Em Atendimento', 'Concluído', 'Cancelado'] &&
+        data.status in ['Aguardando', 'Confirmado', 'Cliente Chegou', 'Em Atendimento', 'Concluído', 'Faltou', 'Cancelado'] &&
         isValidPayment(data.payment) &&
         (!('bankAccountId' in data) || isValidId(data.bankAccountId)) &&
         (!('bankAccountName' in data) || (data.bankAccountName is string && data.bankAccountName.size() <= 120)) &&
+        (!('whatsappConsent' in data) || data.whatsappConsent is bool) &&
+        (!('arrivedAt' in data) || (data.arrivedAt is string && data.arrivedAt.size() <= 40)) &&
+        (!('startedAt' in data) || (data.startedAt is string && data.startedAt.size() <= 40)) &&
+        (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 40)) &&
         data.updatedAt == request.time;
     }
 
@@ -380,6 +404,72 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidStaffUser(data, docId) {
+      return data.keys().hasAll(['id', 'name', 'username', 'passwordHash', 'role', 'active', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'username', 'passwordHash', 'role', 'active', 'barberId', 'email', 'updatedAt'
+        ]) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 80 &&
+        data.passwordHash is string && data.passwordHash.size() <= 200 &&
+        data.role in ['proprietario', 'recepcionista', 'barbeiro'] &&
+        data.active is bool &&
+        (!('barberId' in data) || isValidId(data.barberId)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidWhatsAppMessage(data, docId) {
+      return data.keys().hasAll([
+          'id', 'appointmentId', 'clientName', 'clientPhone', 'barberName',
+          'appointmentDate', 'appointmentTime', 'messageType', 'messageText',
+          'status', 'attempts', 'scheduledFor', 'consentGranted', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'appointmentId', 'clientName', 'clientPhone', 'barberName',
+          'appointmentDate', 'appointmentTime', 'messageType', 'messageText',
+          'status', 'attempts', 'scheduledFor', 'consentGranted', 'processedAt', 'lastError', 'updatedAt'
+        ]) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        isValidId(data.appointmentId) &&
+        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120 &&
+        data.clientPhone is string && data.clientPhone.size() <= 30 &&
+        data.barberName is string && data.barberName.size() <= 120 &&
+        isValidDateStr(data.appointmentDate) &&
+        isValidTimeStr(data.appointmentTime) &&
+        data.messageType in ['Confirmacao', 'Lembrete', 'Cancelamento'] &&
+        data.messageText is string && data.messageText.size() <= 1000 &&
+        data.status in ['Pendente', 'Simulado', 'Enviado', 'Falhou', 'Sem Consentimento'] &&
+        data.attempts is number && data.attempts >= 0 && data.attempts <= 50 &&
+        data.scheduledFor is string && data.scheduledFor.size() <= 40 &&
+        data.consentGranted is bool &&
+        (!('processedAt' in data) || (data.processedAt is string && data.processedAt.size() <= 40)) &&
+        (!('lastError' in data) || (data.lastError is string && data.lastError.size() <= 300)) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidWhatsAppLog(data, docId) {
+      return data.keys().hasAll([
+          'id', 'messageId', 'clientName', 'messageType', 'mode', 'outcome', 'detail', 'timestamp', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'messageId', 'clientName', 'messageType', 'mode', 'outcome', 'detail', 'timestamp', 'updatedAt'
+        ]) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        isValidId(data.messageId) &&
+        data.clientName is string && data.clientName.size() <= 120 &&
+        data.messageType in ['Confirmacao', 'Lembrete', 'Cancelamento'] &&
+        data.mode in ['simulacao', 'real'] &&
+        data.outcome in ['sucesso', 'falha', 'bloqueado'] &&
+        data.detail is string && data.detail.size() <= 300 &&
+        data.timestamp is string && data.timestamp.size() <= 40 &&
+        data.updatedAt == request.time;
+    }
+
     // --- Multi-Tenant Registry & Access Control ---
 
     match /companies/{companyId} {
@@ -418,7 +508,7 @@ service cloud.firestore {
         allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(docId) &&
           isValidShopPrivate(incoming()) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'adminUser', 'adminPass', 'expenseCategories', 'incomeCategories', 'updatedAt'
+            'adminUser', 'adminPass', 'expenseCategories', 'incomeCategories', 'whatsappSettings', 'updatedAt'
           ]);
         allow delete: if isMaster() && isValidId(companyId) && isValidId(docId);
       }
@@ -445,7 +535,9 @@ service cloud.firestore {
         allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(barberId) &&
           isValidBarber(incoming(), barberId) &&
           incoming().id == existing().id &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'commission', 'active', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'role', 'commission', 'active', 'phone', 'email', 'workHours', 'updatedAt'
+          ]);
         allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(barberId);
       }
 
@@ -459,7 +551,7 @@ service cloud.firestore {
           isValidBarberAbsence(incoming(), absenceId) &&
           incoming().id == existing().id &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'barberId', 'barberName', 'startDate', 'endDate',
+            'barberId', 'barberName', 'absenceType', 'startDate', 'endDate',
             'periodType', 'startTime', 'endTime', 'reason', 'updatedAt'
           ]);
         allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(absenceId);
@@ -467,7 +559,7 @@ service cloud.firestore {
 
       match /busy_slots/{slotId} {
         allow get: if isValidId(companyId) && isValidId(slotId);
-        allow list: if existing().status in ['Aguardando', 'Confirmado', 'Em Atendimento', 'Concluído'];
+        allow list: if existing().status in ['Aguardando', 'Confirmado', 'Cliente Chegou', 'Em Atendimento', 'Concluído', 'Faltou'];
         allow create: if isValidId(companyId) && isValidId(slotId) &&
           isValidBusySlot(incoming()) &&
           slotId == incoming().barberId + '_' + incoming().date + '_' + incoming().time[0:2] + '-' + incoming().time[3:5] &&
@@ -540,7 +632,9 @@ service cloud.firestore {
         allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(clientId) &&
           isValidClient(incoming(), clientId) &&
           incoming().id == existing().id &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'visits', 'lastVisit', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'phone', 'visits', 'lastVisit', 'whatsappConsent', 'whatsappConsentAt', 'notes', 'updatedAt'
+          ]);
         allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(clientId);
       }
 
@@ -554,9 +648,11 @@ service cloud.firestore {
           isValidAppointment(incoming(), apptId) &&
           incoming().id == existing().id &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'clientId', 'clientName', 'clientPhone', 'serviceId', 'serviceName', 'price', 'duration',
+            'clientId', 'clientName', 'clientPhone', 'serviceId', 'serviceName',
+            'price', 'finalPrice', 'commissionRate', 'commissionAmount', 'duration',
             'barberId', 'barberName', 'date', 'time', 'notes', 'status',
-            'payment', 'bankAccountId', 'bankAccountName', 'updatedAt'
+            'payment', 'bankAccountId', 'bankAccountName',
+            'whatsappConsent', 'arrivedAt', 'startedAt', 'completedAt', 'updatedAt'
           ]);
         allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(apptId);
       }
@@ -604,6 +700,48 @@ service cloud.firestore {
             'payment', 'bankAccountId', 'bankAccountName', 'notes', 'updatedAt'
           ]);
         allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(entryId);
+      }
+
+      match /staff_users/{userId} {
+        allow get: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(userId);
+        allow list: if isCompanyStaff(companyId);
+        allow create: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(userId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)) &&
+          isValidStaffUser(incoming(), userId);
+        allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(userId) &&
+          isValidStaffUser(incoming(), userId) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'username', 'passwordHash', 'role', 'active', 'barberId', 'email', 'updatedAt'
+          ]);
+        allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(userId);
+      }
+
+      match /whatsapp_queue/{msgId} {
+        allow get: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(msgId);
+        allow list: if isCompanyStaff(companyId);
+        allow create: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(msgId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)) &&
+          isValidWhatsAppMessage(incoming(), msgId);
+        allow update: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(msgId) &&
+          isValidWhatsAppMessage(incoming(), msgId) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'appointmentId', 'clientName', 'clientPhone', 'barberName',
+            'appointmentDate', 'appointmentTime', 'messageType', 'messageText',
+            'status', 'attempts', 'scheduledFor', 'consentGranted', 'processedAt', 'lastError', 'updatedAt'
+          ]);
+        allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(msgId);
+      }
+
+      match /whatsapp_logs/{logId} {
+        allow get: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(logId);
+        allow list: if isCompanyStaff(companyId);
+        allow create: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(logId) &&
+          exists(/databases/$(database)/documents/companies/$(companyId)) &&
+          isValidWhatsAppLog(incoming(), logId);
+        allow update: if false;
+        allow delete: if isCompanyStaff(companyId) && isValidId(companyId) && isValidId(logId);
       }
     }
 
@@ -681,7 +819,7 @@ service cloud.firestore {
       allow create: if isAdmin() && isValidId(docId) && isValidShopPrivate(incoming());
       allow update: if isAdmin() && isValidId(docId) && isValidShopPrivate(incoming()) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'adminUser', 'adminPass', 'expenseCategories', 'incomeCategories', 'updatedAt'
+          'adminUser', 'adminPass', 'expenseCategories', 'incomeCategories', 'whatsappSettings', 'updatedAt'
         ]);
       allow delete: if false;
     }
@@ -711,7 +849,9 @@ service cloud.firestore {
       allow create: if isAdmin() && isValidId(barberId) && isValidBarber(incoming(), barberId);
       allow update: if isAdmin() && isValidId(barberId) && isValidBarber(incoming(), barberId) &&
         incoming().id == existing().id &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'commission', 'active', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'role', 'commission', 'active', 'phone', 'email', 'workHours', 'updatedAt'
+        ]);
       allow delete: if isAdmin() && isValidId(barberId);
     }
 
@@ -722,7 +862,7 @@ service cloud.firestore {
       allow update: if isAdmin() && isValidId(absenceId) && isValidBarberAbsence(incoming(), absenceId) &&
         incoming().id == existing().id &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'barberId', 'barberName', 'startDate', 'endDate',
+          'barberId', 'barberName', 'absenceType', 'startDate', 'endDate',
           'periodType', 'startTime', 'endTime', 'reason', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(absenceId);
@@ -730,7 +870,7 @@ service cloud.firestore {
 
     match /busy_slots/{slotId} {
       allow get: if isValidId(slotId);
-      allow list: if existing().status in ['Aguardando', 'Confirmado', 'Em Atendimento', 'Concluído'];
+      allow list: if existing().status in ['Aguardando', 'Confirmado', 'Cliente Chegou', 'Em Atendimento', 'Concluído', 'Faltou'];
       allow create: if isValidId(slotId) &&
         isValidBusySlot(incoming()) &&
         slotId == incoming().barberId + '_' + incoming().date + '_' + incoming().time[0:2] + '-' + incoming().time[3:5] &&
@@ -796,7 +936,9 @@ service cloud.firestore {
       allow create: if isAdmin() && isValidId(clientId) && isValidClient(incoming(), clientId);
       allow update: if isAdmin() && isValidId(clientId) && isValidClient(incoming(), clientId) &&
         incoming().id == existing().id &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'visits', 'lastVisit', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'phone', 'visits', 'lastVisit', 'whatsappConsent', 'whatsappConsentAt', 'notes', 'updatedAt'
+        ]);
       allow delete: if isAdmin() && isValidId(clientId);
     }
 
@@ -807,9 +949,11 @@ service cloud.firestore {
       allow update: if isAdmin() && isValidId(apptId) && isValidAppointment(incoming(), apptId) &&
         incoming().id == existing().id &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'clientId', 'clientName', 'clientPhone', 'serviceId', 'serviceName', 'price', 'duration',
+          'clientId', 'clientName', 'clientPhone', 'serviceId', 'serviceName',
+          'price', 'finalPrice', 'commissionRate', 'commissionAmount', 'duration',
           'barberId', 'barberName', 'date', 'time', 'notes', 'status',
-          'payment', 'bankAccountId', 'bankAccountName', 'updatedAt'
+          'payment', 'bankAccountId', 'bankAccountName',
+          'whatsappConsent', 'arrivedAt', 'startedAt', 'completedAt', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(apptId);
     }
@@ -848,6 +992,40 @@ service cloud.firestore {
           'payment', 'bankAccountId', 'bankAccountName', 'notes', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(entryId);
+    }
+
+    match /staff_users/{userId} {
+      allow get: if isAdmin() && isValidId(userId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(userId) && isValidStaffUser(incoming(), userId);
+      allow update: if isAdmin() && isValidId(userId) && isValidStaffUser(incoming(), userId) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'username', 'passwordHash', 'role', 'active', 'barberId', 'email', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /whatsapp_queue/{msgId} {
+      allow get: if isAdmin() && isValidId(msgId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(msgId) && isValidWhatsAppMessage(incoming(), msgId);
+      allow update: if isAdmin() && isValidId(msgId) && isValidWhatsAppMessage(incoming(), msgId) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'appointmentId', 'clientName', 'clientPhone', 'barberName',
+          'appointmentDate', 'appointmentTime', 'messageType', 'messageText',
+          'status', 'attempts', 'scheduledFor', 'consentGranted', 'processedAt', 'lastError', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(msgId);
+    }
+
+    match /whatsapp_logs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) && isValidWhatsAppLog(incoming(), logId);
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(logId);
     }
   }
 }

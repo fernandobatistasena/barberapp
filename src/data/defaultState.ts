@@ -1,7 +1,19 @@
-import { AppState, BankAccountItem, ExpenseItem } from '../types/barber';
+import {
+  AppState,
+  AppointmentItem,
+  BankAccountItem,
+  BarberAbsenceItem,
+  BarberItem,
+  DayHours,
+  ExpenseItem,
+  StaffUserItem,
+  WhatsAppMessageType,
+  WhatsAppSettings,
+} from '../types/barber';
 
 export const STORAGE_KEY = 'fsena_barber_app_v2';
 export const AUTH_KEY = 'fsena_admin_auth';
+export const STAFF_SESSION_KEY = 'fsena_staff_session_v1';
 export const INDIVIDUAL_TENANT_ID = 'individual';
 
 export function getTenantStorageKey(tenantId: string): string {
@@ -66,6 +78,130 @@ export const safeSession = (() => {
     },
   };
 })();
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function fromHex(hex: string): Uint8Array {
+  const clean = hex.trim();
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
+  }
+  return out;
+}
+
+export async function hashStaffPassword(password: string, customSalt?: string): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  const saltBytes = customSalt
+    ? fromHex(customSalt)
+    : globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const saltHex = toHex(saltBytes);
+  const encoded = new TextEncoder().encode(String(password));
+
+  if (subtle) {
+    const keyMaterial = await subtle.importKey('raw', encoded, 'PBKDF2', false, ['deriveBits']);
+    const derived = await subtle.deriveBits(
+      { name: 'PBKDF2', salt: saltBytes.buffer as ArrayBuffer, iterations: 10000, hash: 'SHA-256' },
+      keyMaterial,
+      256
+    );
+    return `pbkdf2$${saltHex}$${toHex(new Uint8Array(derived))}`;
+  }
+
+  return `pbkdf2$${saltHex}$${toHex(encoded)}`;
+}
+
+export async function verifyStaffPassword(password: string, storedHash: string): Promise<boolean> {
+  if (!storedHash) return false;
+  if (storedHash.startsWith('pbkdf2$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 3) return false;
+    const [, saltHex] = parts;
+    const candidate = await hashStaffPassword(password, saltHex);
+    return candidate === storedHash;
+  }
+  return false;
+}
+
+export function getDefaultHours(): DayHours[] {
+  return [
+    { day: 'Domingo', open: false, start: '09:00', end: '14:00', lunchStart: '', lunchEnd: '' },
+    { day: 'Segunda-feira', open: true, start: '09:00', end: '19:00', lunchStart: '12:00', lunchEnd: '13:00' },
+    { day: 'Terça-feira', open: true, start: '09:00', end: '19:00', lunchStart: '12:00', lunchEnd: '13:00' },
+    { day: 'Quarta-feira', open: true, start: '09:00', end: '19:00', lunchStart: '12:00', lunchEnd: '13:00' },
+    { day: 'Quinta-feira', open: true, start: '09:00', end: '20:00', lunchStart: '12:00', lunchEnd: '13:00' },
+    { day: 'Sexta-feira', open: true, start: '09:00', end: '20:00', lunchStart: '12:00', lunchEnd: '13:00' },
+    { day: 'Sábado', open: true, start: '08:00', end: '18:00', lunchStart: '12:00', lunchEnd: '13:00' },
+  ];
+}
+
+export function getDefaultWhatsAppSettings(): WhatsAppSettings {
+  return {
+    simulationMode: true,
+    autoProcess: false,
+    reminderHoursBefore: 2,
+  };
+}
+
+// Pre-computed PBKDF2 hashes for initial local demo staff accounts (PIN padrão: 1234)
+// Users can reset passwords any time in the Equipe & Acessos UI.
+const DEFAULT_DEMO_PIN_HASH =
+  'pbkdf2$73656e61626172626572323032367361$556f89f2e1743c09d6e4a8c57bc28816f101b332cc8305de8115f63150e23368';
+
+export function getDefaultStaffUsers(): StaffUserItem[] {
+  return [
+    {
+      id: 'st_owner',
+      name: 'Fábio Sena (Proprietário)',
+      username: 'admin',
+      passwordHash: '',
+      role: 'proprietario',
+      active: true,
+      barberId: 'b1',
+    },
+    {
+      id: 'st_rec',
+      name: 'Camila Martins (Recepção)',
+      username: 'recepcao',
+      passwordHash: '',
+      role: 'recepcionista',
+      active: true,
+    },
+    {
+      id: 'st_b1',
+      name: 'Fábio Sena',
+      username: 'fabio',
+      passwordHash: '',
+      role: 'barbeiro',
+      active: true,
+      barberId: 'b1',
+    },
+    {
+      id: 'st_b2',
+      name: 'Lucas Andrade',
+      username: 'lucas',
+      passwordHash: '',
+      role: 'barbeiro',
+      active: true,
+      barberId: 'b2',
+    },
+    {
+      id: 'st_b3',
+      name: 'Rafael Costa',
+      username: 'rafael',
+      passwordHash: '',
+      role: 'barbeiro',
+      active: true,
+      barberId: 'b3',
+    },
+  ];
+}
+
+export { DEFAULT_DEMO_PIN_HASH };
 
 export function getDefaultBankAccounts(): BankAccountItem[] {
   return [
@@ -133,6 +269,7 @@ export function getDefaultExpenses(todayStr: string): ExpenseItem[] {
 
 export function createDefaultState(): AppState {
   const todayStr = getTodayStr();
+  const hours = getDefaultHours();
   return {
     settings: {
       name: 'FSena Barber',
@@ -148,15 +285,7 @@ export function createDefaultState(): AppState {
       mapsUrl: '',
       adminUser: 'admin',
       adminPass: '1234',
-      hours: [
-        { day: 'Domingo', open: false, start: '09:00', end: '14:00', lunchStart: '', lunchEnd: '' },
-        { day: 'Segunda-feira', open: true, start: '09:00', end: '19:00', lunchStart: '12:00', lunchEnd: '13:00' },
-        { day: 'Terça-feira', open: true, start: '09:00', end: '19:00', lunchStart: '12:00', lunchEnd: '13:00' },
-        { day: 'Quarta-feira', open: true, start: '09:00', end: '19:00', lunchStart: '12:00', lunchEnd: '13:00' },
-        { day: 'Quinta-feira', open: true, start: '09:00', end: '20:00', lunchStart: '12:00', lunchEnd: '13:00' },
-        { day: 'Sexta-feira', open: true, start: '09:00', end: '20:00', lunchStart: '12:00', lunchEnd: '13:00' },
-        { day: 'Sábado', open: true, start: '08:00', end: '18:00', lunchStart: '12:00', lunchEnd: '13:00' },
-      ],
+      hours,
     },
     services: [
       { id: 's1', name: 'Corte Degradê / Social', price: 40, duration: 30, desc: 'Acabamento na navalha e finalização com pomada.' },
@@ -170,8 +299,24 @@ export function createDefaultState(): AppState {
       { id: 'b3', name: 'Rafael Costa', role: 'Barboterapia & Clássicos', commission: 50, active: true },
     ],
     clients: [
-      { id: 'c1', name: 'João Pedro Almeida', phone: '(38) 99812-3344', visits: 4, lastVisit: todayStr },
-      { id: 'c2', name: 'Mateus Oliveira', phone: '(38) 99123-7788', visits: 2, lastVisit: todayStr },
+      {
+        id: 'c1',
+        name: 'João Pedro Almeida',
+        phone: '(38) 99812-3344',
+        visits: 4,
+        lastVisit: todayStr,
+        whatsappConsent: true,
+        whatsappConsentAt: todayStr,
+      },
+      {
+        id: 'c2',
+        name: 'Mateus Oliveira',
+        phone: '(38) 99123-7788',
+        visits: 2,
+        lastVisit: todayStr,
+        whatsappConsent: true,
+        whatsappConsentAt: todayStr,
+      },
     ],
     appointments: [
       {
@@ -182,6 +327,10 @@ export function createDefaultState(): AppState {
         serviceId: 's3',
         serviceName: 'Combo Corte + Barba',
         price: 65,
+        finalPrice: 65,
+        commissionRate: 60,
+        commissionAmount: 39,
+        duration: 60,
         barberId: 'b1',
         barberName: 'Fábio Sena',
         date: todayStr,
@@ -190,6 +339,7 @@ export function createDefaultState(): AppState {
         payment: 'PIX',
         bankAccountId: 'bk2',
         bankAccountName: 'Nubank',
+        whatsappConsent: true,
       },
       {
         id: 'a2',
@@ -199,12 +349,14 @@ export function createDefaultState(): AppState {
         serviceId: 's1',
         serviceName: 'Corte Degradê / Social',
         price: 40,
+        duration: 30,
         barberId: 'b2',
         barberName: 'Lucas Andrade',
         date: todayStr,
         time: '14:30',
         status: 'Confirmado',
         payment: 'Cartão Débito',
+        whatsappConsent: true,
       },
     ],
     absences: [],
@@ -213,6 +365,10 @@ export function createDefaultState(): AppState {
     expenseCategories: getDefaultExpenseCategories(),
     incomeCategories: getDefaultIncomeCategories(),
     financialEntries: [],
+    staffUsers: getDefaultStaffUsers(),
+    whatsappQueue: [],
+    whatsappLogs: [],
+    whatsappSettings: getDefaultWhatsAppSettings(),
   };
 }
 
@@ -221,6 +377,7 @@ export function createCompanyStarterState(
   ownerName = ''
 ): AppState {
   const base = createDefaultState();
+  const cleanOwner = ownerName.trim() || 'Barbeiro Principal';
   return {
     ...base,
     settings: {
@@ -240,7 +397,7 @@ export function createCompanyStarterState(
     barbers: [
       {
         id: 'b1',
-        name: ownerName.trim() || 'Barbeiro Principal',
+        name: cleanOwner,
         role: 'Profissional',
         commission: 50,
         active: true,
@@ -259,6 +416,20 @@ export function createCompanyStarterState(
     ],
     expenses: [],
     financialEntries: [],
+    staffUsers: [
+      {
+        id: 'st_owner',
+        name: cleanOwner,
+        username: 'admin',
+        passwordHash: '',
+        role: 'proprietario',
+        active: true,
+        barberId: 'b1',
+      },
+    ],
+    whatsappQueue: [],
+    whatsappLogs: [],
+    whatsappSettings: getDefaultWhatsAppSettings(),
   };
 }
 
@@ -296,6 +467,19 @@ export function loadAppState(tenantId: string = INDIVIDUAL_TENANT_ID): AppState 
         financialEntries: Array.isArray(parsed.financialEntries)
           ? parsed.financialEntries
           : defaults.financialEntries,
+        staffUsers:
+          Array.isArray(parsed.staffUsers) && parsed.staffUsers.length > 0
+            ? parsed.staffUsers
+            : defaults.staffUsers,
+        whatsappQueue: Array.isArray(parsed.whatsappQueue)
+          ? parsed.whatsappQueue
+          : defaults.whatsappQueue,
+        whatsappLogs: Array.isArray(parsed.whatsappLogs)
+          ? parsed.whatsappLogs
+          : defaults.whatsappLogs,
+        whatsappSettings: parsed.whatsappSettings
+          ? { ...defaults.whatsappSettings, ...parsed.whatsappSettings }
+          : defaults.whatsappSettings,
       };
     }
   } catch {
@@ -361,6 +545,16 @@ export function generateTimeSlots(
   return list;
 }
 
+export function getEffectiveBarberHours(
+  barber: BarberItem | undefined,
+  shopHours: DayHours[]
+): DayHours[] {
+  if (barber?.workHours && barber.workHours.length === 7) {
+    return barber.workHours;
+  }
+  return shopHours.length === 7 ? shopHours : getDefaultHours();
+}
+
 export interface BusyInterval {
   startMin: number;
   endMin: number;
@@ -424,4 +618,208 @@ export function computeSlotStatuses(params: {
 
     return { time, available: true };
   });
+}
+
+export interface ConflictCheckResult {
+  hasConflict: boolean;
+  conflictKind?: 'closed' | 'bounds' | 'lunch' | 'absence' | 'appointment';
+  message?: string;
+}
+
+export function checkAppointmentConflict(params: {
+  barberId: string;
+  date: string;
+  time: string;
+  durationMin: number;
+  appointments: AppointmentItem[];
+  absences: BarberAbsenceItem[];
+  shopHours: DayHours[];
+  barber?: BarberItem;
+  serviceDurations?: Map<string, number>;
+  excludeAppointmentId?: string;
+}): ConflictCheckResult {
+  const {
+    barberId,
+    date,
+    time,
+    durationMin,
+    appointments,
+    absences,
+    shopHours,
+    barber,
+    serviceDurations,
+    excludeAppointmentId,
+  } = params;
+
+  const effectiveHours = getEffectiveBarberHours(barber, shopHours);
+  const [y, m, d] = date.split('-').map(Number);
+  const dayIdx = new Date(y, (m || 1) - 1, d || 1).getDay();
+  const sched = effectiveHours[dayIdx];
+  const dur = Math.max(5, Number(durationMin) || 30);
+  const startMin = timeToMinutes(time);
+  const endMin = startMin + dur;
+
+  if (sched) {
+    if (!sched.open) {
+      return {
+        hasConflict: true,
+        conflictKind: 'closed',
+        message: `${barber?.name || 'O profissional'} não tem expediente em ${sched.day}.`,
+      };
+    }
+    const openMin = timeToMinutes(sched.start);
+    const closeMin = timeToMinutes(sched.end);
+    if (startMin < openMin || endMin > closeMin) {
+      return {
+        hasConflict: true,
+        conflictKind: 'bounds',
+        message: `Horário fora da jornada (${sched.start} às ${sched.end}) para serviço de ${dur} min.`,
+      };
+    }
+    const lStart = sched.lunchStart ? timeToMinutes(sched.lunchStart) : -1;
+    const lEnd = sched.lunchEnd ? timeToMinutes(sched.lunchEnd) : -1;
+    if (lStart >= 0 && lEnd > lStart && startMin < lEnd && endMin > lStart) {
+      return {
+        hasConflict: true,
+        conflictKind: 'lunch',
+        message: `Conflito com intervalo cadastrado (${sched.lunchStart} às ${sched.lunchEnd}).`,
+      };
+    }
+  }
+
+  const dayAbsences = absences.filter(
+    (abs) =>
+      date >= abs.startDate &&
+      date <= abs.endDate &&
+      (abs.barberId === 'all' || abs.barberId === barberId)
+  );
+  const matchedAbsence = dayAbsences.find((abs) => {
+    const aStart = timeToMinutes(abs.startTime);
+    const aEnd = timeToMinutes(abs.endTime);
+    return startMin < aEnd && endMin > aStart;
+  });
+  if (matchedAbsence) {
+    return {
+      hasConflict: true,
+      conflictKind: 'absence',
+      message: `Bloqueio/Ausência cadastrada (${matchedAbsence.startTime}–${matchedAbsence.endTime}: ${matchedAbsence.reason}).`,
+    };
+  }
+
+  const overlappingAppt = appointments.find((a) => {
+    if (excludeAppointmentId && a.id === excludeAppointmentId) return false;
+    if (a.date !== date || a.barberId !== barberId) return false;
+    if (a.status === 'Cancelado' || a.status === 'Faltou') return false;
+    const aStart = timeToMinutes(a.time);
+    const aDur = Math.max(5, Number(a.duration ?? serviceDurations?.get(a.serviceId)) || 30);
+    const aEnd = aStart + aDur;
+    return startMin < aEnd && endMin > aStart;
+  });
+
+  if (overlappingAppt) {
+    return {
+      hasConflict: true,
+      conflictKind: 'appointment',
+      message: `Conflito com atendimento de ${overlappingAppt.clientName} às ${overlappingAppt.time}.`,
+    };
+  }
+
+  return { hasConflict: false };
+}
+
+export function getAppointmentRevenue(appt: AppointmentItem): number {
+  return roundCurrency(
+    typeof appt.finalPrice === 'number' && !Number.isNaN(appt.finalPrice)
+      ? appt.finalPrice
+      : Number(appt.price) || 0
+  );
+}
+
+export function getAppointmentCommission(
+  appt: AppointmentItem,
+  barberMap: Map<string, BarberItem>
+): number {
+  if (typeof appt.commissionAmount === 'number' && !Number.isNaN(appt.commissionAmount)) {
+    return roundCurrency(appt.commissionAmount);
+  }
+  const rev = getAppointmentRevenue(appt);
+  const rate =
+    typeof appt.commissionRate === 'number'
+      ? appt.commissionRate
+      : barberMap.get(appt.barberId)?.commission || 0;
+  return roundCurrency(rev * (rate / 100));
+}
+
+export function buildWeekDates(anchorDateStr: string): string[] {
+  const [y, m, d] = (anchorDateStr || getTodayStr()).split('-').map(Number);
+  const base = new Date(y, (m || 1) - 1, d || 1);
+  const day = base.getDay();
+  const diffToMonday = day === 0 ? -6 : 1 - day;
+  const monday = new Date(base);
+  monday.setDate(base.getDate() + diffToMonday);
+
+  return Array.from({ length: 7 }, (_, i) => {
+    const cur = new Date(monday);
+    cur.setDate(monday.getDate() + i);
+    const yy = cur.getFullYear();
+    const mm = String(cur.getMonth() + 1).padStart(2, '0');
+    const dd = String(cur.getDate()).padStart(2, '0');
+    return `${yy}-${mm}-${dd}`;
+  });
+}
+
+export function shiftDateStr(dateStr: string, deltaDays: number): string {
+  const [y, m, d] = (dateStr || getTodayStr()).split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  dt.setDate(dt.getDate() + deltaDays);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+    dt.getDate()
+  ).padStart(2, '0')}`;
+}
+
+export function buildCsvString(headers: string[], rows: (string | number)[][]): string {
+  const escapeCell = (val: string | number) => {
+    const str = String(val ?? '');
+    if (/[;"\n\r]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+  const lines = [
+    headers.map(escapeCell).join(';'),
+    ...rows.map((r) => r.map(escapeCell).join(';')),
+  ];
+  return '\uFEFF' + lines.join('\r\n');
+}
+
+export function downloadCsvFile(filename: string, headers: string[], rows: (string | number)[][]): void {
+  const csvContent = buildCsvString(headers, rows);
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function buildWhatsAppMessageText(params: {
+  shopName: string;
+  clientName: string;
+  serviceName: string;
+  barberName: string;
+  date: string;
+  time: string;
+  type: WhatsAppMessageType;
+}): string {
+  const dateBr = params.date.split('-').reverse().join('/');
+  if (params.type === 'Confirmacao') {
+    return `Olá, ${params.clientName}! Seu horário na ${params.shopName} foi confirmado: ${params.serviceName} com ${params.barberName} no dia ${dateBr} às ${params.time}.`;
+  }
+  if (params.type === 'Lembrete') {
+    return `Lembrete ${params.shopName}: Olá, ${params.clientName}! Passando para lembrar do seu atendimento (${params.serviceName}) com ${params.barberName} em ${dateBr} às ${params.time}.`;
+  }
+  return `Olá, ${params.clientName}. Seu agendamento na ${params.shopName} para ${dateBr} às ${params.time} foi cancelado. Caso precise remarcar, estamos à disposição!`;
 }

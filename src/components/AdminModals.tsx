@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AbsenceKind,
   AbsencePeriodType,
   AppointmentItem,
+  AppointmentStatus,
   BankAccountItem,
   BankAccountType,
   BarberAbsenceItem,
@@ -15,13 +17,19 @@ import {
   FinancialEntryType,
   PaymentMethod,
   ServiceItem,
+  StaffRole,
+  StaffUserItem,
 } from '../types/barber';
 import {
+  checkAppointmentConflict,
   computeSlotStatuses,
   formatBRL,
   formatPhoneInput,
   generateTimeSlots,
+  getDefaultHours,
+  getEffectiveBarberHours,
   getTodayStr,
+  roundCurrency,
   timeToMinutes,
 } from '../data/defaultState';
 
@@ -38,7 +46,7 @@ const ACCOUNT_TYPES: BankAccountType[] = [
 ];
 
 /* ========================================================================= */
-/* 1. MODAL NOVO ENCAIXE MANUAL                                              */
+/* 1. MODAL NOVO ENCAIXE / EDITAR AGENDAMENTO                                */
 /* ========================================================================= */
 interface NewBookingModalProps {
   isOpen: boolean;
@@ -49,8 +57,10 @@ interface NewBookingModalProps {
   hours?: DayHours[];
   defaultBarberId?: string;
   defaultDate?: string;
+  editingAppointment?: AppointmentItem | null;
   onClose: () => void;
   onSave: (data: {
+    editingId?: string;
     clientName: string;
     clientPhone: string;
     service: ServiceItem;
@@ -58,7 +68,9 @@ interface NewBookingModalProps {
     date: string;
     time: string;
     payment: PaymentMethod;
-    status: 'Confirmado' | 'Aguardando';
+    status: 'Confirmado' | 'Aguardando' | 'Cliente Chegou' | 'Em Atendimento';
+    notes: string;
+    whatsappConsent: boolean;
   }) => void;
 }
 
@@ -71,10 +83,11 @@ export function NewBookingModal({
   hours = [],
   defaultBarberId,
   defaultDate,
+  editingAppointment = null,
   onClose,
   onSave,
 }: NewBookingModalProps) {
-  const activeBarbers = barbers.filter((b) => b.active);
+  const activeBarbers = barbers.filter((b) => b.active || b.id === editingAppointment?.barberId);
   const [clientName, setClientName] = useState('');
   const [clientPhone, setClientPhone] = useState('');
   const [serviceId, setServiceId] = useState('');
@@ -82,34 +95,86 @@ export function NewBookingModal({
   const [date, setDate] = useState(getTodayStr());
   const [time, setTime] = useState('10:00');
   const [payment, setPayment] = useState<PaymentMethod>('PIX');
-  const [status, setStatus] = useState<'Confirmado' | 'Aguardando'>('Confirmado');
+  const [status, setStatus] = useState<
+    'Confirmado' | 'Aguardando' | 'Cliente Chegou' | 'Em Atendimento'
+  >('Confirmado');
+  const [notes, setNotes] = useState('');
+  const [whatsappConsent, setWhatsappConsent] = useState(true);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
-      setClientName('');
-      setClientPhone('');
-      setServiceId(services[0]?.id || '');
-      const initialBarber =
-        defaultBarberId && activeBarbers.some((b) => b.id === defaultBarberId)
-          ? defaultBarberId
-          : activeBarbers[0]?.id || '';
-      setBarberId(initialBarber);
-      setDate(defaultDate || getTodayStr());
-      setTime('10:00');
-      setPayment('PIX');
-      setStatus('Confirmado');
+      setSubmitError(null);
+      if (editingAppointment) {
+        setClientName(editingAppointment.clientName);
+        setClientPhone(formatPhoneInput(editingAppointment.clientPhone));
+        setServiceId(
+          services.some((s) => s.id === editingAppointment.serviceId)
+            ? editingAppointment.serviceId
+            : services[0]?.id || ''
+        );
+        setBarberId(editingAppointment.barberId);
+        setDate(editingAppointment.date);
+        setTime(editingAppointment.time);
+        const normalizedPay: PaymentMethod =
+          editingAppointment.payment === 'Pix'
+            ? 'PIX'
+            : editingAppointment.payment === 'Cartão'
+              ? 'Cartão Débito'
+              : editingAppointment.payment || 'PIX';
+        setPayment(normalizedPay);
+        const editableStatus =
+          editingAppointment.status === 'Aguardando' ||
+          editingAppointment.status === 'Confirmado' ||
+          editingAppointment.status === 'Cliente Chegou' ||
+          editingAppointment.status === 'Em Atendimento'
+            ? editingAppointment.status
+            : 'Confirmado';
+        setStatus(editableStatus);
+        setNotes(editingAppointment.notes || '');
+        setWhatsappConsent(editingAppointment.whatsappConsent ?? true);
+      } else {
+        setClientName('');
+        setClientPhone('');
+        setServiceId(services[0]?.id || '');
+        const initialBarber =
+          defaultBarberId && activeBarbers.some((b) => b.id === defaultBarberId)
+            ? defaultBarberId
+            : activeBarbers[0]?.id || '';
+        setBarberId(initialBarber);
+        setDate(defaultDate || getTodayStr());
+        setTime('10:00');
+        setPayment('PIX');
+        setStatus('Confirmado');
+        setNotes('');
+        setWhatsappConsent(true);
+      }
     }
-  }, [isOpen, services, barbers, defaultBarberId, defaultDate]);
+  }, [isOpen, services, barbers, defaultBarberId, defaultDate, editingAppointment]);
 
   const conflictInfo = useMemo(() => {
     const srv = services.find((s) => s.id === serviceId);
+    const brb = barbers.find((b) => b.id === barberId);
     if (!srv || !barberId || !date || !time) {
-      return { warning: null as string | null, suggestedSlots: [] as string[] };
+      return { hasConflict: false, warning: null as string | null, suggestedSlots: [] as string[] };
     }
     const dur = Math.max(5, Number(srv.duration) || 30);
-    const startMin = timeToMinutes(time);
-    const endMin = startMin + dur;
+    const shopHours = hours.length === 7 ? hours : getDefaultHours();
+    const effectiveHours = getEffectiveBarberHours(brb, shopHours);
     const serviceDurationMap = new Map(services.map((s) => [s.id, s.duration]));
+
+    const conflictResult = checkAppointmentConflict({
+      barberId,
+      date,
+      time,
+      durationMin: dur,
+      appointments,
+      absences,
+      shopHours,
+      barber: brb,
+      serviceDurations: serviceDurationMap,
+      excludeAppointmentId: editingAppointment?.id,
+    });
 
     const dayAbsences = absences.filter(
       (abs) =>
@@ -117,69 +182,52 @@ export function NewBookingModal({
         date <= abs.endDate &&
         (abs.barberId === 'all' || abs.barberId === barberId)
     );
-
-    const matchedAbsence = dayAbsences.find((abs) => {
-      const aStart = timeToMinutes(abs.startTime);
-      const aEnd = timeToMinutes(abs.endTime);
-      return startMin < aEnd && endMin > aStart;
-    });
-
     const busyIntervals = appointments
-      .filter((a) => a.date === date && a.barberId === barberId && a.status !== 'Cancelado')
+      .filter(
+        (a) =>
+          a.id !== editingAppointment?.id &&
+          a.date === date &&
+          a.barberId === barberId &&
+          a.status !== 'Cancelado' &&
+          a.status !== 'Faltou'
+      )
       .map((a) => {
         const aStart = timeToMinutes(a.time);
         const aDur = Math.max(5, Number(a.duration ?? serviceDurationMap.get(a.serviceId)) || 30);
-        return {
-          startMin: aStart,
-          endMin: aStart + aDur,
-          label: `${a.time} (${a.clientName} - ${aDur} min)`,
-        };
+        return { startMin: aStart, endMin: aStart + aDur };
       });
 
-    const matchedAppt = busyIntervals.find((b) => startMin < b.endMin && endMin > b.startMin);
-
     let suggestedSlots: string[] = [];
-    if (hours.length === 7) {
-      const [y, m, d] = date.split('-').map(Number);
-      const dayIdx = new Date(y, m - 1, d).getDay();
-      const sched = hours[dayIdx];
-      if (sched && sched.open) {
-        const raw = generateTimeSlots(sched.start, sched.end, sched.lunchStart, sched.lunchEnd, 30);
-        suggestedSlots = computeSlotStatuses({
-          slots: raw,
-          serviceDurationMin: dur,
-          scheduleStart: sched.start,
-          scheduleEnd: sched.end,
-          lunchStart: sched.lunchStart,
-          lunchEnd: sched.lunchEnd,
-          busyIntervals,
-          absences: dayAbsences.map((a) => ({
-            startTime: a.startTime,
-            endTime: a.endTime,
-            reason: a.reason,
-          })),
-        })
-          .filter((st) => st.available)
-          .map((st) => st.time)
-          .slice(0, 8);
-      }
+    const [y, m, d] = date.split('-').map(Number);
+    const dayIdx = new Date(y, m - 1, d).getDay();
+    const sched = effectiveHours[dayIdx];
+    if (sched && sched.open) {
+      const raw = generateTimeSlots(sched.start, sched.end, sched.lunchStart, sched.lunchEnd, 30);
+      suggestedSlots = computeSlotStatuses({
+        slots: raw,
+        serviceDurationMin: dur,
+        scheduleStart: sched.start,
+        scheduleEnd: sched.end,
+        lunchStart: sched.lunchStart,
+        lunchEnd: sched.lunchEnd,
+        busyIntervals,
+        absences: dayAbsences.map((a) => ({
+          startTime: a.startTime,
+          endTime: a.endTime,
+          reason: a.reason,
+        })),
+      })
+        .filter((st) => st.available)
+        .map((st) => st.time)
+        .slice(0, 10);
     }
 
-    if (matchedAbsence) {
-      return {
-        warning: `Atenção: barbeiro ausente nesse horário (${matchedAbsence.startTime}–${matchedAbsence.endTime}: ${matchedAbsence.reason}).`,
-        suggestedSlots,
-      };
-    }
-    if (matchedAppt) {
-      return {
-        warning: `Conflito de horário: sobrepõe atendimento das ${matchedAppt.label}.`,
-        suggestedSlots,
-      };
-    }
-
-    return { warning: null, suggestedSlots };
-  }, [services, serviceId, barberId, date, time, appointments, absences, hours]);
+    return {
+      hasConflict: conflictResult.hasConflict,
+      warning: conflictResult.message || null,
+      suggestedSlots,
+    };
+  }, [services, barbers, barberId, serviceId, date, time, appointments, absences, hours, editingAppointment]);
 
   if (!isOpen) return null;
 
@@ -188,7 +236,13 @@ export function NewBookingModal({
     const srv = services.find((s) => s.id === serviceId);
     const brb = activeBarbers.find((b) => b.id === barberId);
     if (!srv || !brb) return;
+    if (conflictInfo.hasConflict) {
+      setSubmitError(conflictInfo.warning || 'Existe conflito de horário para este profissional.');
+      return;
+    }
+    setSubmitError(null);
     onSave({
+      editingId: editingAppointment?.id,
       clientName: clientName.trim(),
       clientPhone: clientPhone.trim(),
       service: srv,
@@ -197,6 +251,8 @@ export function NewBookingModal({
       time,
       payment,
       status,
+      notes: notes.trim(),
+      whatsappConsent,
     });
   };
 
@@ -207,10 +263,13 @@ export function NewBookingModal({
     >
       <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4 max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
-          <h3 className="font-bold text-white">Novo Agendamento / Encaixe</h3>
+          <h3 className="font-bold text-white">
+            {editingAppointment ? 'Editar Agendamento' : 'Novo Agendamento / Encaixe'}
+          </h3>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Fechar"
             className="text-gray-400 hover:text-white cursor-pointer"
           >
             <i className="fa-solid fa-xmark" />
@@ -253,7 +312,10 @@ export function NewBookingModal({
               id="mb-service"
               required
               value={serviceId}
-              onChange={(e) => setServiceId(e.target.value)}
+              onChange={(e) => {
+                setServiceId(e.target.value);
+                setSubmitError(null);
+              }}
               className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
             >
               {services.map((s) => (
@@ -265,13 +327,16 @@ export function NewBookingModal({
           </div>
           <div>
             <label htmlFor="mb-barber" className="block text-xs text-gray-400 mb-1">
-              Barbeiro *
+              Profissional / Barbeiro *
             </label>
             <select
               id="mb-barber"
               required
               value={barberId}
-              onChange={(e) => setBarberId(e.target.value)}
+              onChange={(e) => {
+                setBarberId(e.target.value);
+                setSubmitError(null);
+              }}
               className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
             >
               {activeBarbers.map((b) => (
@@ -291,7 +356,10 @@ export function NewBookingModal({
                 id="mb-date"
                 required
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => {
+                  setDate(e.target.value);
+                  setSubmitError(null);
+                }}
                 className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
               />
             </div>
@@ -304,14 +372,17 @@ export function NewBookingModal({
                 id="mb-time"
                 required
                 value={time}
-                onChange={(e) => setTime(e.target.value)}
+                onChange={(e) => {
+                  setTime(e.target.value);
+                  setSubmitError(null);
+                }}
                 className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
               />
             </div>
           </div>
 
           {conflictInfo.warning && (
-            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 space-y-2">
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 space-y-2">
               <p className="font-semibold">
                 <i className="fa-solid fa-triangle-exclamation mr-1.5" />
                 {conflictInfo.warning}
@@ -319,14 +390,17 @@ export function NewBookingModal({
               {conflictInfo.suggestedSlots.length > 0 && (
                 <div>
                   <span className="text-[11px] text-gray-300 block mb-1">
-                    Horários livres compatíveis com a duração:
+                    Escolha um horário livre compatível:
                   </span>
                   <div className="flex flex-wrap gap-1.5">
                     {conflictInfo.suggestedSlots.map((slot) => (
                       <button
                         key={slot}
                         type="button"
-                        onClick={() => setTime(slot)}
+                        onClick={() => {
+                          setTime(slot);
+                          setSubmitError(null);
+                        }}
                         className="px-2 py-1 rounded-lg bg-[#0B0C0E] hover:bg-amber-500 text-white hover:text-black border border-white/15 text-[11px] font-semibold cursor-pointer transition"
                       >
                         {slot}
@@ -362,19 +436,61 @@ export function NewBookingModal({
               <select
                 id="mb-status"
                 value={status}
-                onChange={(e) => setStatus(e.target.value as 'Confirmado' | 'Aguardando')}
+                onChange={(e) =>
+                  setStatus(
+                    e.target.value as
+                      | 'Confirmado'
+                      | 'Aguardando'
+                      | 'Cliente Chegou'
+                      | 'Em Atendimento'
+                  )
+                }
                 className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
               >
                 <option value="Confirmado">Confirmado</option>
                 <option value="Aguardando">Não confirmado (Aguardando)</option>
+                <option value="Cliente Chegou">Cliente Chegou</option>
+                <option value="Em Atendimento">Em Atendimento</option>
               </select>
             </div>
           </div>
+
+          <div>
+            <label htmlFor="mb-notes" className="block text-xs text-gray-400 mb-1">
+              Observações do Atendimento
+            </label>
+            <input
+              type="text"
+              id="mb-notes"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Ex: Preferência de máquina, observações..."
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+
+          <label
+            htmlFor="mb-wa-consent"
+            className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer pt-1"
+          >
+            <input
+              type="checkbox"
+              id="mb-wa-consent"
+              checked={whatsappConsent}
+              onChange={(e) => setWhatsappConsent(e.target.checked)}
+              className="accent-amber-500 rounded"
+            />
+            <span>Cliente autorizou confirmações e lembretes pelo WhatsApp</span>
+          </label>
+
+          {submitError && <p className="text-xs text-red-400 font-semibold">{submitError}</p>}
+
           <button
             type="submit"
-            className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
+            disabled={conflictInfo.hasConflict}
+            className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            Salvar Agendamento
+            {editingAppointment ? 'Salvar Alterações' : 'Salvar Agendamento'}
           </button>
         </form>
       </div>
@@ -383,18 +499,26 @@ export function NewBookingModal({
 }
 
 /* ========================================================================= */
-/* 2. MODAL FINALIZAR ATENDIMENTO (PAGAMENTO + CONTA DE DESTINO)             */
+/* 2. MODAL FINALIZAR ATENDIMENTO (VALOR FINAL + COMISSÃO + CONTA DESTINO)   */
 /* ========================================================================= */
 interface CompleteAppointmentModalProps {
   appointment: AppointmentItem | null;
+  barbers?: BarberItem[];
   bankAccounts: BankAccountItem[];
   onClose: () => void;
-  onConfirm: (appointmentId: string, payment: PaymentMethod, bankAccountId: string) => void;
+  onConfirm: (
+    appointmentId: string,
+    payment: PaymentMethod,
+    bankAccountId: string,
+    finalPrice: number,
+    commissionRate: number
+  ) => void;
   onGoToCreateAccount: () => void;
 }
 
 export function CompleteAppointmentModal({
   appointment,
+  barbers = [],
   bankAccounts,
   onClose,
   onConfirm,
@@ -402,6 +526,8 @@ export function CompleteAppointmentModal({
 }: CompleteAppointmentModalProps) {
   const [payment, setPayment] = useState<PaymentMethod>('PIX');
   const [bankAccountId, setBankAccountId] = useState('');
+  const [finalPriceInput, setFinalPriceInput] = useState('0');
+  const [commissionInput, setCommissionInput] = useState('50');
 
   useEffect(() => {
     if (appointment) {
@@ -413,6 +539,18 @@ export function CompleteAppointmentModal({
             : appointment.payment || 'PIX';
       setPayment(normalized);
 
+      const basePrice = Number(appointment.finalPrice ?? appointment.price) || 0;
+      setFinalPriceInput(String(basePrice));
+
+      const barber = barbers.find((b) => b.id === appointment.barberId);
+      const baseComm =
+        appointment.commissionRate !== undefined
+          ? appointment.commissionRate
+          : barber
+            ? barber.commission
+            : 50;
+      setCommissionInput(String(baseComm));
+
       const cashAcc = bankAccounts.find((b) => b.type === 'Dinheiro / Caixa');
       const digitalAcc = bankAccounts.find((b) => b.type !== 'Dinheiro / Caixa');
       if (normalized === 'Dinheiro' && cashAcc) {
@@ -423,9 +561,16 @@ export function CompleteAppointmentModal({
         setBankAccountId(bankAccounts[0]?.id || '');
       }
     }
-  }, [appointment, bankAccounts]);
+  }, [appointment, bankAccounts, barbers]);
 
   if (!appointment) return null;
+
+  const numericFinalPrice = Math.max(0, roundCurrency(parseFloat(finalPriceInput) || 0));
+  const numericCommissionRate = Math.min(100, Math.max(0, parseFloat(commissionInput) || 0));
+  const computedCommissionAmount = roundCurrency(
+    (numericFinalPrice * numericCommissionRate) / 100
+  );
+  const netStoreAmount = roundCurrency(numericFinalPrice - computedCommissionAmount);
 
   const handleSelectPayment = (method: PaymentMethod) => {
     setPayment(method);
@@ -441,7 +586,13 @@ export function CompleteAppointmentModal({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!bankAccountId) return;
-    onConfirm(appointment.id, payment, bankAccountId);
+    onConfirm(
+      appointment.id,
+      payment,
+      bankAccountId,
+      numericFinalPrice,
+      numericCommissionRate
+    );
   };
 
   return (
@@ -449,20 +600,21 @@ export function CompleteAppointmentModal({
       id="modal-complete-appointment"
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
     >
-      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4 border border-amber-500/30 fade-in">
+      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4 border border-amber-500/30 max-h-[92vh] overflow-y-auto fade-in">
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl gold-gradient text-black flex items-center justify-center font-bold">
               <i className="fa-solid fa-cash-register" />
             </div>
             <div>
-              <h3 className="font-bold text-white">Finalizar Atendimento</h3>
-              <p className="text-xs text-gray-400">Escolha a forma de pagamento e conta</p>
+              <h3 className="font-bold text-white">Concluir &amp; Receber Atendimento</h3>
+              <p className="text-xs text-gray-400">Registre valor final, comissão e conta</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Fechar"
             className="text-gray-400 hover:text-white cursor-pointer"
           >
             <i className="fa-solid fa-xmark" />
@@ -479,16 +631,59 @@ export function CompleteAppointmentModal({
             <span className="text-gray-200">{appointment.serviceName}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-gray-400">Barbeiro:</span>
+            <span className="text-gray-400">Profissional:</span>
             <span className="text-gray-200">{appointment.barberName}</span>
-          </div>
-          <div className="flex justify-between pt-2 border-t border-white/10 text-sm">
-            <span className="text-gray-300 font-semibold">Valor a Receber:</span>
-            <strong className="text-emerald-400">{formatBRL(appointment.price)}</strong>
           </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="comp-final-price" className="block text-xs font-semibold text-gray-400 mb-1">
+                Valor Final Cobrado (R$) *
+              </label>
+              <input
+                id="comp-final-price"
+                type="number"
+                step="0.01"
+                min="0"
+                required
+                value={finalPriceInput}
+                onChange={(e) => setFinalPriceInput(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white tabular-nums"
+              />
+            </div>
+            <div>
+              <label htmlFor="comp-commission-rate" className="block text-xs font-semibold text-gray-400 mb-1">
+                Comissão (%) *
+              </label>
+              <input
+                id="comp-commission-rate"
+                type="number"
+                step="0.5"
+                min="0"
+                max="100"
+                required
+                value={commissionInput}
+                onChange={(e) => setCommissionInput(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 bg-[#0B0C0E] border border-white/10 rounded-xl p-3 text-xs tabular-nums">
+            <div>
+              <span className="text-gray-400 block">Comissão Profissional</span>
+              <strong className="text-amber-400 text-sm">
+                {formatBRL(computedCommissionAmount)}
+              </strong>
+            </div>
+            <div className="text-right">
+              <span className="text-gray-400 block">Líquido Barbearia</span>
+              <strong className="text-emerald-400 text-sm">{formatBRL(netStoreAmount)}</strong>
+            </div>
+          </div>
+
           <div>
             <label className="block text-xs font-semibold text-gray-400 mb-2">
               Forma de Pagamento *
@@ -517,7 +712,7 @@ export function CompleteAppointmentModal({
 
           <div>
             <label className="block text-xs font-semibold text-gray-400 mb-1.5">
-              Em qual conta o valor irá cair? *
+              Conta Bancária / Caixa de Destino *
             </label>
             {bankAccounts.length === 0 ? (
               <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-3 text-xs text-red-300 space-y-2">
@@ -531,7 +726,7 @@ export function CompleteAppointmentModal({
                 </button>
               </div>
             ) : (
-              <div className="space-y-2 max-h-48 overflow-y-auto pr-0.5">
+              <div className="space-y-2 max-h-40 overflow-y-auto pr-0.5">
                 {bankAccounts.map((acc) => {
                   const selected = bankAccountId === acc.id;
                   return (
@@ -555,7 +750,7 @@ export function CompleteAppointmentModal({
                         />
                         <span className="font-bold text-sm truncate">{acc.name}</span>
                       </div>
-                      <span className="text-xs text-gray-400 shrink-0">
+                      <span className="text-xs text-gray-400 shrink-0 tabular-nums">
                         Saldo: <strong className="text-emerald-400">{formatBRL(acc.balance)}</strong>
                       </span>
                     </button>
@@ -1332,7 +1527,16 @@ interface BarberModalProps {
   isOpen: boolean;
   editingBarber: BarberItem | null;
   onClose: () => void;
-  onSave: (data: { id?: string; name: string; role: string; commission: number }) => void;
+  onSave: (data: {
+    id?: string;
+    name: string;
+    role: string;
+    commission: number;
+    phone?: string;
+    email?: string;
+    username?: string;
+    initialPassword?: string;
+  }) => void;
 }
 
 export function BarberModal({
@@ -1344,12 +1548,20 @@ export function BarberModal({
   const [name, setName] = useState('');
   const [role, setRole] = useState('');
   const [commission, setCommission] = useState('50');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
+  const [initialPassword, setInitialPassword] = useState('1234');
 
   useEffect(() => {
     if (isOpen) {
       setName(editingBarber ? editingBarber.name : '');
-      setRole(editingBarber ? editingBarber.role : '');
+      setRole(editingBarber ? editingBarber.role : 'Barbeiro');
       setCommission(editingBarber ? String(editingBarber.commission) : '50');
+      setPhone(editingBarber?.phone ? formatPhoneInput(editingBarber.phone) : '');
+      setEmail(editingBarber?.email || '');
+      setUsername('');
+      setInitialPassword('1234');
     }
   }, [isOpen, editingBarber]);
 
@@ -1361,7 +1573,11 @@ export function BarberModal({
       id: editingBarber?.id,
       name: name.trim(),
       role: role.trim(),
-      commission: parseInt(commission, 10),
+      commission: parseFloat(commission) || 0,
+      phone: phone.trim() || undefined,
+      email: email.trim() || undefined,
+      username: !editingBarber && username.trim() ? username.trim().toLowerCase() : undefined,
+      initialPassword: !editingBarber ? initialPassword : undefined,
     });
   };
 
@@ -1370,7 +1586,7 @@ export function BarberModal({
       id="modal-barber"
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
     >
-      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4">
+      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4 max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <h3 id="modal-barber-title" className="font-bold text-white">
             {editingBarber ? 'Editar Barbeiro' : 'Novo Barbeiro'}
@@ -1378,6 +1594,7 @@ export function BarberModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Fechar"
             className="text-gray-400 hover:text-white cursor-pointer"
           >
             <i className="fa-solid fa-xmark" />
@@ -1398,35 +1615,111 @@ export function BarberModal({
               className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
             />
           </div>
-          <div>
-            <label htmlFor="brb-role" className="block text-xs text-gray-400 mb-1">
-              Especialidade / Cargo *
-            </label>
-            <input
-              type="text"
-              id="brb-role"
-              required
-              value={role}
-              onChange={(e) => setRole(e.target.value)}
-              placeholder="Ex: Mestre Barbeiro"
-              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-            />
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="brb-role" className="block text-xs text-gray-400 mb-1">
+                Especialidade / Cargo *
+              </label>
+              <input
+                type="text"
+                id="brb-role"
+                required
+                value={role}
+                onChange={(e) => setRole(e.target.value)}
+                placeholder="Ex: Mestre Barbeiro"
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="brb-commission" className="block text-xs text-gray-400 mb-1">
+                Comissão (%) *
+              </label>
+              <input
+                type="number"
+                id="brb-commission"
+                required
+                step="0.5"
+                min={0}
+                max={100}
+                value={commission}
+                onChange={(e) => setCommission(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
           </div>
-          <div>
-            <label htmlFor="brb-commission" className="block text-xs text-gray-400 mb-1">
-              Comissão (%) *
-            </label>
-            <input
-              type="number"
-              id="brb-commission"
-              required
-              min={0}
-              max={100}
-              value={commission}
-              onChange={(e) => setCommission(e.target.value)}
-              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-            />
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="brb-phone" className="block text-xs text-gray-400 mb-1">
+                Celular / WhatsApp
+              </label>
+              <input
+                type="tel"
+                id="brb-phone"
+                value={phone}
+                onChange={(e) => setPhone(formatPhoneInput(e.target.value))}
+                placeholder="(38) 99999-9999"
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="brb-email" className="block text-xs text-gray-400 mb-1">
+                E-mail
+              </label>
+              <input
+                type="email"
+                id="brb-email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="barbeiro@email.com"
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
           </div>
+
+          {!editingBarber && (
+            <div className="p-3 rounded-xl bg-[#0B0C0E] border border-white/10 space-y-2.5">
+              <p className="text-[11px] font-semibold text-amber-400">
+                Acesso para tela operacional &ldquo;Meu Dia&rdquo; (opcional)
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="brb-username" className="block text-[11px] text-gray-400 mb-1">
+                    Usuário de Login
+                  </label>
+                  <input
+                    type="text"
+                    id="brb-username"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="Ex: joao"
+                    className="w-full bg-[#13151A] border border-white/15 rounded-lg px-3 py-2 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="brb-pass" className="block text-[11px] text-gray-400 mb-1">
+                    Senha Inicial
+                  </label>
+                  <input
+                    type="password"
+                    id="brb-pass"
+                    value={initialPassword}
+                    onChange={(e) => setInitialPassword(e.target.value)}
+                    placeholder="Mínimo 4 dígitos"
+                    className="w-full bg-[#13151A] border border-white/15 rounded-lg px-3 py-2 text-xs text-white"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {editingBarber && (
+            <p className="text-[11px] text-gray-400 bg-[#0B0C0E] border border-white/10 rounded-xl p-2.5">
+              <i className="fa-solid fa-shield-halved text-emerald-400 mr-1" /> Atendimentos já
+              concluídos mantêm o valor, comissão e histórico originais mesmo após editar este
+              cadastro.
+            </p>
+          )}
+
           <button
             type="submit"
             className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
@@ -1465,6 +1758,7 @@ export function DeleteBarberModal({
           a.barberId === barber.id &&
           (a.status === 'Aguardando' ||
             a.status === 'Confirmado' ||
+            a.status === 'Cliente Chegou' ||
             a.status === 'Em Atendimento')
       ).length
     : 0;
@@ -2347,6 +2641,7 @@ export function AbsenceModal({
   onSave,
 }: AbsenceModalProps) {
   const [barberId, setBarberId] = useState<string>('all');
+  const [absenceType, setAbsenceType] = useState<AbsenceKind>('Folga');
   const [startDate, setStartDate] = useState<string>(getTodayStr());
   const [endDate, setEndDate] = useState<string>(getTodayStr());
   const [periodType, setPeriodType] = useState<AbsencePeriodType>('Dia Inteiro');
@@ -2359,6 +2654,7 @@ export function AbsenceModal({
     if (isOpen) {
       if (editingAbsence) {
         setBarberId(editingAbsence.barberId);
+        setAbsenceType(editingAbsence.absenceType || 'Folga');
         setStartDate(editingAbsence.startDate);
         setEndDate(editingAbsence.endDate);
         setPeriodType(editingAbsence.periodType);
@@ -2368,6 +2664,7 @@ export function AbsenceModal({
       } else {
         const today = getTodayStr();
         setBarberId(barbers[0]?.id || 'all');
+        setAbsenceType('Folga');
         setStartDate(today);
         setEndDate(today);
         setPeriodType('Dia Inteiro');
@@ -2411,6 +2708,7 @@ export function AbsenceModal({
         id: editingAbsence ? editingAbsence.id : 'abs' + Date.now(),
         barberId,
         barberName: chosenBarberName,
+        absenceType,
         startDate,
         endDate: safeEndDate,
         periodType,
@@ -2435,7 +2733,7 @@ export function AbsenceModal({
             </div>
             <div>
               <h3 className="font-bold text-white">
-                {editingAbsence ? 'Editar Ausência' : 'Cadastrar Ausência'}
+                {editingAbsence ? 'Editar Ausência / Bloqueio' : 'Cadastrar Folga, Férias ou Bloqueio'}
               </h3>
               <p className="text-xs text-gray-400">
                 Bloqueia automaticamente os horários na agenda dos clientes
@@ -2445,6 +2743,7 @@ export function AbsenceModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Fechar"
             className="text-gray-400 hover:text-white cursor-pointer"
           >
             <i className="fa-solid fa-xmark" />
@@ -2452,26 +2751,49 @@ export function AbsenceModal({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-xs text-gray-400 mb-1">Profissional *</label>
-            <select
-              value={barberId}
-              onChange={(e) => setBarberId(e.target.value)}
-              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
-            >
-              <option value="all">Todos os Barbeiros (Barbearia / Equipe)</option>
-              {barbers.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="abs-barber" className="block text-xs text-gray-400 mb-1">
+                Profissional *
+              </label>
+              <select
+                id="abs-barber"
+                value={barberId}
+                onChange={(e) => setBarberId(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              >
+                <option value="all">Todos os Barbeiros (Barbearia / Equipe)</option>
+                {barbers.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="abs-kind" className="block text-xs text-gray-400 mb-1">
+                Tipo de Ausência *
+              </label>
+              <select
+                id="abs-kind"
+                value={absenceType}
+                onChange={(e) => setAbsenceType(e.target.value as AbsenceKind)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              >
+                <option value="Folga">Folga</option>
+                <option value="Férias">Férias</option>
+                <option value="Bloqueio">Bloqueio de Horário</option>
+              </select>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-gray-400 mb-1">Data Inicial *</label>
+              <label htmlFor="abs-start-date" className="block text-xs text-gray-400 mb-1">
+                Data Inicial *
+              </label>
               <input
+                id="abs-start-date"
                 type="date"
                 required
                 value={startDate}
@@ -2484,8 +2806,11 @@ export function AbsenceModal({
               />
             </div>
             <div>
-              <label className="block text-xs text-gray-400 mb-1">Data Final *</label>
+              <label htmlFor="abs-end-date" className="block text-xs text-gray-400 mb-1">
+                Data Final *
+              </label>
               <input
+                id="abs-end-date"
                 type="date"
                 required
                 min={startDate}
@@ -2523,8 +2848,11 @@ export function AbsenceModal({
           {periodType === 'Horário Personalizado' && (
             <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-[#0B0C0E] border border-white/10">
               <div>
-                <label className="block text-xs text-gray-400 mb-1">Das (Início) *</label>
+                <label htmlFor="abs-start-time" className="block text-xs text-gray-400 mb-1">
+                  Das (Início) *
+                </label>
                 <input
+                  id="abs-start-time"
                   type="time"
                   required
                   value={startTime}
@@ -2536,8 +2864,11 @@ export function AbsenceModal({
                 />
               </div>
               <div>
-                <label className="block text-xs text-gray-400 mb-1">Até (Fim) *</label>
+                <label htmlFor="abs-end-time" className="block text-xs text-gray-400 mb-1">
+                  Até (Fim) *
+                </label>
                 <input
+                  id="abs-end-time"
                   type="time"
                   required
                   value={endTime}
@@ -2552,13 +2883,16 @@ export function AbsenceModal({
           )}
 
           <div>
-            <label className="block text-xs text-gray-400 mb-1">Motivo da Ausência *</label>
+            <label htmlFor="abs-reason" className="block text-xs text-gray-400 mb-1">
+              Motivo da Ausência *
+            </label>
             <input
+              id="abs-reason"
               type="text"
               required
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="Ex: Viagem, consulta médica, folga programada..."
+              placeholder="Ex: Viagem, consulta médica, férias, folga..."
               className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
             />
           </div>
@@ -2570,6 +2904,643 @@ export function AbsenceModal({
             className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
           >
             {editingAbsence ? 'Salvar Alterações' : 'Cadastrar Ausência'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/* ========================================================================= */
+/* 14. MODAL JORNADA, INTERVALOS E DIAS SEM EXPEDIENTE DO BARBEIRO           */
+/* ========================================================================= */
+interface BarberScheduleModalProps {
+  barber: BarberItem | null;
+  shopHours: DayHours[];
+  onClose: () => void;
+  onSave: (barberId: string, workHours: DayHours[]) => void;
+}
+
+export function BarberScheduleModal({
+  barber,
+  shopHours,
+  onClose,
+  onSave,
+}: BarberScheduleModalProps) {
+  const [hours, setHours] = useState<DayHours[]>([]);
+
+  useEffect(() => {
+    if (barber) {
+      const effective = getEffectiveBarberHours(barber, shopHours).map((h) => ({ ...h }));
+      setHours(effective);
+    }
+  }, [barber, shopHours]);
+
+  if (!barber) return null;
+
+  const updateDay = (idx: number, patch: Partial<DayHours>) => {
+    setHours((prev) => prev.map((item, i) => (i === idx ? { ...item, ...patch } : item)));
+  };
+
+  const handleCopyShop = () => {
+    const fallback = shopHours.length === 7 ? shopHours : getDefaultHours();
+    setHours(fallback.map((h) => ({ ...h })));
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSave(barber.id, hours);
+  };
+
+  return (
+    <div
+      id="modal-barber-schedule"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="card-surface rounded-2xl max-w-2xl w-full p-6 space-y-4 border border-amber-500/30 max-h-[92vh] overflow-y-auto fade-in">
+        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+          <div>
+            <h3 className="font-bold text-white">Jornada e Intervalos — {barber.name}</h3>
+            <p className="text-xs text-gray-400">
+              Defina expediente, horário de almoço/intervalo e dias sem atendimento
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar"
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <i className="fa-solid fa-xmark" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={handleCopyShop}
+              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-gray-200 font-semibold cursor-pointer"
+            >
+              <i className="fa-solid fa-copy mr-1" /> Copiar Horário Padrão da Barbearia
+            </button>
+          </div>
+
+          <div className="space-y-2.5">
+            {hours.map((h, idx) => (
+              <div
+                key={h.day}
+                className="p-3 rounded-xl bg-[#0B0C0E] border border-white/10 grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-end"
+              >
+                <div className="sm:col-span-2 flex items-center justify-between sm:justify-start gap-2.5 pb-1">
+                  <label className="flex items-center gap-2 text-xs font-bold text-white cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={h.open}
+                      onChange={(e) => updateDay(idx, { open: e.target.checked })}
+                      className="accent-amber-500 rounded"
+                    />
+                    <span>{h.day}</span>
+                  </label>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      h.open ? 'text-emerald-400' : 'text-red-400'
+                    }`}
+                  >
+                    {h.open ? 'Atende' : 'Folga'}
+                  </span>
+                </div>
+
+                {h.open ? (
+                  <>
+                    <div>
+                      <label className="block text-[10px] text-gray-400 mb-1">Entrada</label>
+                      <input
+                        type="time"
+                        value={h.start}
+                        onChange={(e) => updateDay(idx, { start: e.target.value })}
+                        className="w-full bg-[#13151A] border border-white/15 rounded-lg px-2 py-1.5 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-gray-400 mb-1">Saída</label>
+                      <input
+                        type="time"
+                        value={h.end}
+                        onChange={(e) => updateDay(idx, { end: e.target.value })}
+                        className="w-full bg-[#13151A] border border-white/15 rounded-lg px-2 py-1.5 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-gray-400 mb-1">Intervalo Início</label>
+                      <input
+                        type="time"
+                        value={h.lunchStart}
+                        onChange={(e) => updateDay(idx, { lunchStart: e.target.value })}
+                        className="w-full bg-[#13151A] border border-white/15 rounded-lg px-2 py-1.5 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-gray-400 mb-1">Intervalo Fim</label>
+                      <input
+                        type="time"
+                        value={h.lunchEnd}
+                        onChange={(e) => updateDay(idx, { lunchEnd: e.target.value })}
+                        className="w-full bg-[#13151A] border border-white/15 rounded-lg px-2 py-1.5 text-xs text-white"
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div className="sm:col-span-4 text-xs text-gray-500 italic py-1.5">
+                    Dia sem expediente para este profissional
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-xl bg-white/10 text-xs sm:text-sm text-white cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2.5 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm cursor-pointer"
+            >
+              Salvar Jornada do Profissional
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/* ========================================================================= */
+/* 15. MODAL CADASTRO / EDIÇÃO DE USUÁRIO DA EQUIPE                          */
+/* ========================================================================= */
+interface StaffAccountModalProps {
+  isOpen: boolean;
+  editingUser: StaffUserItem | null;
+  barbers: BarberItem[];
+  onClose: () => void;
+  onSave: (data: {
+    id?: string;
+    name: string;
+    username: string;
+    role: StaffRole;
+    barberId?: string;
+    email?: string;
+    active: boolean;
+    password?: string;
+  }) => Promise<void> | void;
+}
+
+export function StaffAccountModal({
+  isOpen,
+  editingUser,
+  barbers,
+  onClose,
+  onSave,
+}: StaffAccountModalProps) {
+  const [name, setName] = useState('');
+  const [username, setUsername] = useState('');
+  const [role, setRole] = useState<StaffRole>('recepcionista');
+  const [barberId, setBarberId] = useState('');
+  const [email, setEmail] = useState('');
+  const [active, setActive] = useState(true);
+  const [password, setPassword] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setErrorMsg(null);
+      if (editingUser) {
+        setName(editingUser.name);
+        setUsername(editingUser.username);
+        setRole(editingUser.role);
+        setBarberId(editingUser.barberId || '');
+        setEmail(editingUser.email || '');
+        setActive(editingUser.active);
+        setPassword('');
+      } else {
+        setName('');
+        setUsername('');
+        setRole('recepcionista');
+        setBarberId(barbers[0]?.id || '');
+        setEmail('');
+        setActive(true);
+        setPassword('');
+      }
+    }
+  }, [isOpen, editingUser, barbers]);
+
+  if (!isOpen) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUser && password.trim().length < 4) {
+      setErrorMsg('Informe uma senha inicial com pelo menos 4 caracteres.');
+      return;
+    }
+    if (editingUser && password.trim().length > 0 && password.trim().length < 4) {
+      setErrorMsg('A nova senha deve ter pelo menos 4 caracteres.');
+      return;
+    }
+    setErrorMsg(null);
+    await onSave({
+      id: editingUser?.id,
+      name: name.trim(),
+      username: username.trim().toLowerCase(),
+      role,
+      barberId: role === 'barbeiro' ? barberId || undefined : undefined,
+      email: email.trim() || undefined,
+      active,
+      password: password.trim() || undefined,
+    });
+  };
+
+  return (
+    <div
+      id="modal-staff-account"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4 border border-amber-500/30 fade-in">
+        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+          <h3 className="font-bold text-white">
+            {editingUser ? 'Editar Acesso da Equipe' : 'Novo Usuário da Equipe'}
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar"
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <i className="fa-solid fa-xmark" />
+          </button>
+        </div>
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
+          <div>
+            <label htmlFor="stf-name" className="block text-xs text-gray-400 mb-1">
+              Nome Completo *
+            </label>
+            <input
+              id="stf-name"
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Ex: Maria Clara"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="stf-username" className="block text-xs text-gray-400 mb-1">
+                Usuário de Login *
+              </label>
+              <input
+                id="stf-username"
+                type="text"
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="Ex: recepcao"
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="stf-role" className="block text-xs text-gray-400 mb-1">
+                Perfil de Acesso *
+              </label>
+              <select
+                id="stf-role"
+                value={role}
+                onChange={(e) => setRole(e.target.value as StaffRole)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              >
+                <option value="recepcionista">Recepcionista</option>
+                <option value="barbeiro">Barbeiro</option>
+                <option value="proprietario">Proprietário</option>
+              </select>
+            </div>
+          </div>
+
+          {role === 'barbeiro' && (
+            <div>
+              <label htmlFor="stf-barber" className="block text-xs text-gray-400 mb-1">
+                Barbeiro Vinculado (Tela Meu Dia) *
+              </label>
+              <select
+                id="stf-barber"
+                value={barberId}
+                onChange={(e) => setBarberId(e.target.value)}
+                className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+              >
+                <option value="">Selecione um profissional</option>
+                {barbers.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="stf-email" className="block text-xs text-gray-400 mb-1">
+              E-mail (opcional)
+            </label>
+            <input
+              id="stf-email"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="equipe@barbearia.com"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="stf-password" className="block text-xs text-gray-400 mb-1">
+              {editingUser ? 'Nova Senha (deixe em branco para manter)' : 'Senha Inicial *'}
+            </label>
+            <input
+              id="stf-password"
+              type="password"
+              required={!editingUser}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Mínimo 4 caracteres"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+
+          <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={active}
+              onChange={(e) => setActive(e.target.checked)}
+              className="accent-amber-500 rounded"
+            />
+            <span>Acesso ativo (pode fazer login)</span>
+          </label>
+
+          {errorMsg && <p className="text-xs text-red-400">{errorMsg}</p>}
+
+          <button
+            type="submit"
+            className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
+          >
+            {editingUser ? 'Salvar Alterações' : 'Criar Acesso'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/* ========================================================================= */
+/* 16. MODAL REDEFINIR SENHA DA EQUIPE                                       */
+/* ========================================================================= */
+interface ResetPasswordModalProps {
+  user: StaffUserItem | null;
+  onClose: () => void;
+  onConfirm: (userId: string, newPassword: string) => Promise<void> | void;
+}
+
+export function ResetPasswordModal({ user, onClose, onConfirm }: ResetPasswordModalProps) {
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (user) {
+      setNewPassword('');
+      setConfirmPassword('');
+      setError(null);
+    }
+  }, [user]);
+
+  if (!user) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.trim().length < 4) {
+      setError('A senha deve ter pelo menos 4 caracteres.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError('As senhas digitadas não coincidem.');
+      return;
+    }
+    setError(null);
+    await onConfirm(user.id, newPassword);
+  };
+
+  return (
+    <div
+      id="modal-reset-password"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4 border border-amber-500/30 fade-in">
+        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+          <div>
+            <h3 className="font-bold text-white">Redefinir Senha</h3>
+            <p className="text-xs text-gray-400">
+              Usuário: <strong className="text-amber-400">{user.name}</strong> ({user.username})
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar"
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <i className="fa-solid fa-xmark" />
+          </button>
+        </div>
+
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
+          <div>
+            <label htmlFor="rst-pass-1" className="block text-xs text-gray-400 mb-1">
+              Nova Senha *
+            </label>
+            <input
+              id="rst-pass-1"
+              type="password"
+              required
+              autoFocus
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="Digite a nova senha"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label htmlFor="rst-pass-2" className="block text-xs text-gray-400 mb-1">
+              Confirmar Nova Senha *
+            </label>
+            <input
+              id="rst-pass-2"
+              type="password"
+              required
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder="Repita a nova senha"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+          {error && <p className="text-xs text-red-400">{error}</p>}
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl bg-white/10 text-xs sm:text-sm text-white cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm cursor-pointer"
+            >
+              Salvar Nova Senha
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/* ========================================================================= */
+/* 17. MODAL CLIENTE (INCLUIR / EDITAR + CONSENTIMENTO WHATSAPP)             */
+/* ========================================================================= */
+interface ClientModalProps {
+  isOpen: boolean;
+  editingClient: ClientItem | null;
+  onClose: () => void;
+  onSave: (client: ClientItem, isEdit: boolean) => void;
+}
+
+export function ClientModal({ isOpen, editingClient, onClose, onSave }: ClientModalProps) {
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [notes, setNotes] = useState('');
+  const [whatsappConsent, setWhatsappConsent] = useState(true);
+
+  useEffect(() => {
+    if (isOpen) {
+      setName(editingClient ? editingClient.name : '');
+      setPhone(editingClient ? formatPhoneInput(editingClient.phone) : '');
+      setNotes(editingClient?.notes || '');
+      setWhatsappConsent(editingClient?.whatsappConsent ?? true);
+    }
+  }, [isOpen, editingClient]);
+
+  if (!isOpen) return null;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const consentTimestamp = whatsappConsent
+      ? editingClient?.whatsappConsentAt || new Date().toISOString()
+      : undefined;
+    const item: ClientItem = {
+      id: editingClient ? editingClient.id : 'c' + Date.now(),
+      name: name.trim(),
+      phone: phone.trim(),
+      visits: editingClient ? editingClient.visits : 0,
+      lastVisit: editingClient ? editingClient.lastVisit : getTodayStr(),
+      whatsappConsent,
+      whatsappConsentAt: consentTimestamp,
+      notes: notes.trim() || undefined,
+    };
+    onSave(item, Boolean(editingClient));
+  };
+
+  return (
+    <div
+      id="modal-client"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4 border border-amber-500/30 fade-in">
+        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+          <h3 className="font-bold text-white">
+            {editingClient ? 'Editar Cliente' : 'Novo Cliente'}
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar"
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <i className="fa-solid fa-xmark" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <div>
+            <label htmlFor="cli-name" className="block text-xs text-gray-400 mb-1">
+              Nome Completo *
+            </label>
+            <input
+              id="cli-name"
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Ex: Lucas Oliveira"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label htmlFor="cli-phone" className="block text-xs text-gray-400 mb-1">
+              Celular / WhatsApp *
+            </label>
+            <input
+              id="cli-phone"
+              type="tel"
+              required
+              value={phone}
+              onChange={(e) => setPhone(formatPhoneInput(e.target.value))}
+              placeholder="(38) 99999-9999"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label htmlFor="cli-notes" className="block text-xs text-gray-400 mb-1">
+              Preferências / Observações
+            </label>
+            <input
+              id="cli-notes"
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Ex: Prefere corte navalhado"
+              className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
+            />
+          </div>
+          <label className="flex items-start gap-2 text-xs text-gray-300 cursor-pointer bg-[#0B0C0E] p-3 rounded-xl border border-white/10">
+            <input
+              type="checkbox"
+              checked={whatsappConsent}
+              onChange={(e) => setWhatsappConsent(e.target.checked)}
+              className="mt-0.5 accent-amber-500 rounded"
+            />
+            <span>
+              <strong className="text-white block">Consentimento WhatsApp</strong>
+              Cliente autoriza receber confirmações e lembretes de atendimento pelo WhatsApp.
+            </span>
+          </label>
+          <button
+            type="submit"
+            className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
+          >
+            {editingClient ? 'Salvar Cliente' : 'Cadastrar Cliente'}
           </button>
         </form>
       </div>

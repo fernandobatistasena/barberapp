@@ -14,23 +14,38 @@ import {
   CompanyAccessUser,
   CompanyItem,
   CompanyUserRole,
+  DayHours,
   ExpenseItem,
   FinancialEntryItem,
   PaymentMethod,
   ServiceItem,
   ShopSettings,
+  StaffRole,
+  StaffSession,
+  StaffUserItem,
   ToastMessage,
+  WhatsAppDispatchLog,
+  WhatsAppMessageItem,
+  WhatsAppMessageType,
+  WhatsAppSettings,
 } from './types/barber';
 import {
   AUTH_KEY,
+  buildWhatsAppMessageText,
+  checkAppointmentConflict,
   formatBRL,
+  getAppointmentRevenue,
   getTenantStorageKey,
+  getTodayStr,
+  hashStaffPassword,
   INDIVIDUAL_TENANT_ID,
   loadAppState,
   normalizePhoneDigits,
   roundCurrency,
   safeSession,
   safeStorage,
+  STAFF_SESSION_KEY,
+  verifyStaffPassword,
 } from './data/defaultState';
 import {
   auth,
@@ -66,6 +81,9 @@ import {
   serializeService,
   serializeShopPrivate,
   serializeShopPublic,
+  serializeStaffUser,
+  serializeWhatsAppLog,
+  serializeWhatsAppMessage,
   submitPublicBookingToCloud,
   subscribeAccessUsers,
   subscribeAdminCloudData,
@@ -82,6 +100,32 @@ import { LoginModal } from './components/LoginModal';
 import { AdminPanel } from './components/AdminPanel';
 
 const ACTIVE_TENANT_SESSION_KEY = 'fsena_active_tenant_id';
+
+function readStoredStaffSession(): StaffSession | null {
+  try {
+    const raw = safeSession.get(STAFF_SESSION_KEY) || safeStorage.get(STAFF_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StaffSession>;
+    if (
+      parsed &&
+      parsed.username &&
+      (parsed.role === 'proprietario' ||
+        parsed.role === 'recepcionista' ||
+        parsed.role === 'barbeiro')
+    ) {
+      return {
+        userId: String(parsed.userId || 'legacy'),
+        name: String(parsed.name || parsed.username),
+        username: String(parsed.username),
+        role: parsed.role,
+        barberId: typeof parsed.barberId === 'string' ? parsed.barberId : undefined,
+      };
+    }
+  } catch {
+    // ignore malformed session
+  }
+  return null;
+}
 
 function resolveInitialTenantId(): string {
   try {
@@ -114,6 +158,9 @@ export default function App() {
 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(
     () => safeSession.get(AUTH_KEY) === 'true' || safeStorage.get(AUTH_KEY) === 'true'
+  );
+  const [staffSession, setStaffSession] = useState<StaffSession | null>(() =>
+    readStoredStaffSession()
   );
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [accessProfile, setAccessProfile] = useState<AccessSessionInfo | null>(null);
@@ -315,6 +362,9 @@ export default function App() {
                 priv.incomeCategories.length > 0
                   ? priv.incomeCategories
                   : prev.incomeCategories,
+              whatsappSettings: priv.whatsappSettings
+                ? { ...prev.whatsappSettings, ...priv.whatsappSettings }
+                : prev.whatsappSettings,
             }));
           },
           onAllBarbers: (barbers) => {
@@ -352,6 +402,21 @@ export default function App() {
               updateState((prev) => ({ ...prev, financialEntries }));
             }
           },
+          onStaffUsers: (staffUsers) => {
+            if (staffUsers.length > 0) {
+              updateState((prev) => ({ ...prev, staffUsers }));
+            }
+          },
+          onWhatsAppQueue: (whatsappQueue) => {
+            if (cloudInitializedRef.current || whatsappQueue.length > 0) {
+              updateState((prev) => ({ ...prev, whatsappQueue }));
+            }
+          },
+          onWhatsAppLogs: (whatsappLogs) => {
+            if (cloudInitializedRef.current || whatsappLogs.length > 0) {
+              updateState((prev) => ({ ...prev, whatsappLogs }));
+            }
+          },
           onPublicBookings: (bookings: PublicBookingDoc[]) => {
             const pending = bookings.filter(
               (b) => !processingBookingIdsRef.current.has(b.id)
@@ -360,6 +425,7 @@ export default function App() {
 
             const ops: Parameters<typeof commitOperationsInBatches>[0] = [];
             const workingClients = [...stateRef.current.clients];
+            const queuedWaItems: WhatsAppMessageItem[] = [];
             const serviceDurationMap = new Map(
               stateRef.current.services.map((s) => [s.id, s.duration])
             );
@@ -370,6 +436,7 @@ export default function App() {
               const existingIdx = workingClients.findIndex(
                 (c) => c.phone.replace(/\D/g, '') === cleanPhone
               );
+              const consentGranted = b.whatsappConsent ?? true;
               let clientObj: ClientItem;
               if (existingIdx >= 0) {
                 clientObj = {
@@ -377,6 +444,10 @@ export default function App() {
                   name: b.clientName,
                   visits: workingClients[existingIdx].visits + 1,
                   lastVisit: b.date,
+                  whatsappConsent: consentGranted,
+                  whatsappConsentAt: consentGranted
+                    ? workingClients[existingIdx].whatsappConsentAt || new Date().toISOString()
+                    : workingClients[existingIdx].whatsappConsentAt,
                 };
                 workingClients[existingIdx] = clientObj;
               } else {
@@ -386,6 +457,8 @@ export default function App() {
                   phone: b.clientPhone,
                   visits: 1,
                   lastVisit: b.date,
+                  whatsappConsent: consentGranted,
+                  whatsappConsentAt: consentGranted ? new Date().toISOString() : undefined,
                 };
                 workingClients.push(clientObj);
               }
@@ -406,7 +479,33 @@ export default function App() {
                 notes: b.notes,
                 status: 'Aguardando',
                 payment: 'PIX',
+                whatsappConsent: consentGranted,
               };
+
+              const waMsg: WhatsAppMessageItem = {
+                id: `wa_conf_${apptObj.id}`,
+                appointmentId: apptObj.id,
+                clientName: apptObj.clientName,
+                clientPhone: apptObj.clientPhone,
+                barberName: apptObj.barberName,
+                appointmentDate: apptObj.date,
+                appointmentTime: apptObj.time,
+                messageType: 'Confirmacao',
+                messageText: buildWhatsAppMessageText({
+                  shopName: stateRef.current.settings.name,
+                  clientName: apptObj.clientName,
+                  serviceName: apptObj.serviceName,
+                  barberName: apptObj.barberName,
+                  date: apptObj.date,
+                  time: apptObj.time,
+                  type: 'Confirmacao',
+                }),
+                status: consentGranted ? 'Pendente' : 'Sem Consentimento',
+                attempts: 0,
+                scheduledFor: new Date().toISOString(),
+                consentGranted,
+              };
+              queuedWaItems.push(waMsg);
 
               ops.push({
                 type: 'set',
@@ -417,6 +516,11 @@ export default function App() {
                 type: 'set',
                 path: tenantDocPath(tenantId, `appointments/${apptObj.id}`),
                 data: serializeAppointment(apptObj),
+              });
+              ops.push({
+                type: 'set',
+                path: tenantDocPath(tenantId, `whatsapp_queue/${waMsg.id}`),
+                data: serializeWhatsAppMessage(waMsg),
               });
               const historyPath = getClientHistoryPath(apptObj.clientPhone, apptObj.id, tenantId);
               if (historyPath) {
@@ -431,6 +535,18 @@ export default function App() {
                 path: tenantDocPath(tenantId, `public_bookings/${b.id}`),
               });
             });
+
+            if (queuedWaItems.length > 0) {
+              updateState((prev) => ({
+                ...prev,
+                whatsappQueue: [
+                  ...(prev.whatsappQueue || []).filter(
+                    (m) => !queuedWaItems.some((q) => q.id === m.id)
+                  ),
+                  ...queuedWaItems,
+                ],
+              }));
+            }
 
             void commitOperationsInBatches(ops)
               .then(() => {
@@ -532,6 +648,9 @@ export default function App() {
       setAccessProfile(access);
       setIsCloudAdmin(true);
       setIsAuthenticated(true);
+      setStaffSession(null);
+      safeSession.remove(STAFF_SESSION_KEY);
+      safeStorage.remove(STAFF_SESSION_KEY);
       if (access.role !== 'master') {
         applyActiveTenant(access.companyId);
       }
@@ -669,6 +788,89 @@ export default function App() {
     }
   };
 
+  const handleProfileLogin = async (params: {
+    role: StaffRole;
+    username: string;
+    password: string;
+    remember: boolean;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const cleanUser = params.username.trim().toLowerCase();
+    const current = stateRef.current;
+    const staffList = current.staffUsers || [];
+    const matched = staffList.find(
+      (u) => u.role === params.role && u.username.trim().toLowerCase() === cleanUser
+    );
+
+    const legacyOwnerMatches =
+      params.role === 'proprietario' &&
+      cleanUser === current.settings.adminUser.trim().toLowerCase();
+
+    if (!matched && !legacyOwnerMatches) {
+      return { ok: false, error: 'Usuário não encontrado para o perfil selecionado.' };
+    }
+
+    if (matched && !matched.active) {
+      return {
+        ok: false,
+        error: 'Este acesso está desativado. Solicite liberação ao proprietário.',
+      };
+    }
+
+    let valid = false;
+    if (matched) {
+      if (matched.passwordHash) {
+        valid = await verifyStaffPassword(params.password, matched.passwordHash);
+        if (!valid && legacyOwnerMatches && params.password === current.settings.adminPass) {
+          valid = true;
+        }
+      } else {
+        valid =
+          params.password === '1234' ||
+          (legacyOwnerMatches && params.password === current.settings.adminPass);
+        if (valid) {
+          const upgradedHash = await hashStaffPassword(params.password);
+          const upgradedUser: StaffUserItem = { ...matched, passwordHash: upgradedHash };
+          updateState((prev) => ({
+            ...prev,
+            staffUsers: (prev.staffUsers || []).map((u) =>
+              u.id === matched.id ? upgradedUser : u
+            ),
+          }));
+        }
+      }
+    } else if (legacyOwnerMatches) {
+      valid = params.password === current.settings.adminPass;
+    }
+
+    if (!valid) {
+      return { ok: false, error: 'Senha incorreta. Tente novamente.' };
+    }
+
+    const sessionObj: StaffSession = {
+      userId: matched?.id || 'legacy_admin',
+      name: matched?.name || current.settings.adminUser,
+      username: cleanUser,
+      role: params.role,
+      barberId: matched?.barberId,
+    };
+
+    setStaffSession(sessionObj);
+    safeSession.set(STAFF_SESSION_KEY, JSON.stringify(sessionObj));
+    if (params.remember) {
+      safeStorage.set(STAFF_SESSION_KEY, JSON.stringify(sessionObj));
+      safeStorage.set(AUTH_KEY, 'true');
+    } else {
+      safeStorage.remove(STAFF_SESSION_KEY);
+    }
+
+    setIsAuthenticated(true);
+    safeSession.set(AUTH_KEY, 'true');
+    setLoginModalOpen(false);
+    setViewMode('admin');
+    showToast(`Bem-vindo(a), ${sessionObj.name}!`);
+    return { ok: true };
+  };
+
   const handleLoginSuccess = (remember: boolean) => {
     setIsAuthenticated(true);
     safeSession.set(AUTH_KEY, 'true');
@@ -684,13 +886,59 @@ export default function App() {
     setIsAuthenticated(false);
     setIsCloudAdmin(false);
     setAccessProfile(null);
+    setStaffSession(null);
     safeSession.remove(AUTH_KEY);
     safeStorage.remove(AUTH_KEY);
+    safeSession.remove(STAFF_SESSION_KEY);
+    safeStorage.remove(STAFF_SESSION_KEY);
     setViewMode('client');
     if (firebaseUser) {
       void signOutFirebase();
     }
     showToast('Sessão encerrada com segurança.');
+  };
+
+  const enqueueWhatsAppItem = (
+    appt: AppointmentItem,
+    type: WhatsAppMessageType,
+    consentGranted: boolean
+  ): WhatsAppMessageItem => {
+    const waMsg: WhatsAppMessageItem = {
+      id: `wa_${type.toLowerCase()}_${appt.id}_${Date.now()}`,
+      appointmentId: appt.id,
+      clientName: appt.clientName,
+      clientPhone: appt.clientPhone,
+      barberName: appt.barberName,
+      appointmentDate: appt.date,
+      appointmentTime: appt.time,
+      messageType: type,
+      messageText: buildWhatsAppMessageText({
+        shopName: stateRef.current.settings.name,
+        clientName: appt.clientName,
+        serviceName: appt.serviceName,
+        barberName: appt.barberName,
+        date: appt.date,
+        time: appt.time,
+        type,
+      }),
+      status: consentGranted ? 'Pendente' : 'Sem Consentimento',
+      attempts: 0,
+      scheduledFor: new Date().toISOString(),
+      consentGranted,
+    };
+
+    updateState((prev) => ({
+      ...prev,
+      whatsappQueue: [waMsg, ...(prev.whatsappQueue || [])],
+    }));
+
+    if (isCloudAdmin) {
+      void writeSingleDoc(
+        tenantDocPath(activeTenantIdRef.current, `whatsapp_queue/${waMsg.id}`),
+        serializeWhatsAppMessage(waMsg)
+      );
+    }
+    return waMsg;
   };
 
   const handleClientBooking = (params: {
@@ -701,6 +949,7 @@ export default function App() {
     barber: BarberItem;
     date: string;
     time: string;
+    whatsappConsent: boolean;
   }): AppointmentItem => {
     const cleanTargetPhone = params.clientPhone.replace(/\D/g, '');
     const existingClient = stateRef.current.clients.find(
@@ -708,6 +957,9 @@ export default function App() {
     );
     const clientId = existingClient ? existingClient.id : 'c' + Date.now();
     const apptId = 'a' + Date.now() + '_' + Math.random().toString(36).slice(2, 5);
+    const consentTimestamp = params.whatsappConsent
+      ? existingClient?.whatsappConsentAt || new Date().toISOString()
+      : existingClient?.whatsappConsentAt;
 
     const newAppt: AppointmentItem = {
       id: apptId,
@@ -725,6 +977,7 @@ export default function App() {
       notes: params.notes,
       status: 'Aguardando',
       payment: 'PIX',
+      whatsappConsent: params.whatsappConsent,
     };
 
     const nextClientObj: ClientItem = existingClient
@@ -733,6 +986,8 @@ export default function App() {
           name: params.clientName,
           visits: existingClient.visits + 1,
           lastVisit: params.date,
+          whatsappConsent: params.whatsappConsent,
+          whatsappConsentAt: consentTimestamp,
         }
       : {
           id: clientId,
@@ -740,6 +995,8 @@ export default function App() {
           phone: params.clientPhone,
           visits: 1,
           lastVisit: params.date,
+          whatsappConsent: params.whatsappConsent,
+          whatsappConsentAt: consentTimestamp,
         };
 
     updateState((prev) => {
@@ -757,6 +1014,8 @@ export default function App() {
         appointments: [...prev.appointments, newAppt],
       };
     });
+
+    enqueueWhatsAppItem(newAppt, 'Confirmacao', params.whatsappConsent);
 
     if (isCloudAdmin) {
       const tenantId = activeTenantIdRef.current;
@@ -805,6 +1064,7 @@ export default function App() {
         barber: params.barber,
         date: params.date,
         time: params.time,
+        whatsappConsent: params.whatsappConsent,
         tenantId: activeTenantIdRef.current,
       }).catch(() => {
         showToast(
@@ -916,12 +1176,21 @@ export default function App() {
       current.services.find((s) => s.id === existing.serviceId)?.duration ??
       30;
 
+    const revertedAmount = getAppointmentRevenue(existing);
+    const nowIso = new Date().toISOString();
+
     const updatedAppt: AppointmentItem = {
       ...existing,
       duration: apptDuration,
       status,
+      arrivedAt: status === 'Cliente Chegou' ? existing.arrivedAt || nowIso : existing.arrivedAt,
+      startedAt: status === 'Em Atendimento' ? existing.startedAt || nowIso : existing.startedAt,
       bankAccountId: shouldRevert ? undefined : existing.bankAccountId,
       bankAccountName: shouldRevert ? undefined : existing.bankAccountName,
+      finalPrice: shouldRevert ? undefined : existing.finalPrice,
+      commissionRate: shouldRevert ? undefined : existing.commissionRate,
+      commissionAmount: shouldRevert ? undefined : existing.commissionAmount,
+      completedAt: shouldRevert ? undefined : existing.completedAt,
     };
 
     const updatedBank =
@@ -931,7 +1200,7 @@ export default function App() {
     const nextBank = updatedBank
       ? {
           ...updatedBank,
-          balance: roundCurrency(Number(updatedBank.balance) - Number(existing.price)),
+          balance: roundCurrency(Number(updatedBank.balance) - revertedAmount),
         }
       : undefined;
 
@@ -942,6 +1211,16 @@ export default function App() {
         ? prev.bankAccounts.map((b) => (b.id === nextBank.id ? nextBank : b))
         : prev.bankAccounts,
     }));
+
+    if (status === 'Cancelado') {
+      const matchedClient = current.clients.find(
+        (c) =>
+          c.id === existing.clientId ||
+          normalizePhoneDigits(c.phone) === normalizePhoneDigits(existing.clientPhone)
+      );
+      const consent = existing.whatsappConsent ?? matchedClient?.whatsappConsent ?? true;
+      enqueueWhatsAppItem(updatedAppt, 'Cancelamento', consent);
+    }
 
     if (isCloudAdmin) {
       const tenantId = activeTenantIdRef.current;
@@ -981,10 +1260,12 @@ export default function App() {
 
     if (shouldRevert) {
       showToast(
-        `Status atualizado para ${status} e ${formatBRL(existing.price)} estornado de ${
+        `Status atualizado para ${status} e ${formatBRL(revertedAmount)} estornado de ${
           existing.bankAccountName || 'conta'
         }.`
       );
+    } else if (status === 'Faltou') {
+      showToast('Falta registrada e horário liberado na grade.');
     } else {
       showToast(`Status atualizado para ${status}.`);
     }
@@ -1001,6 +1282,7 @@ export default function App() {
 
     const apptDuration =
       appt.duration ?? current.services.find((s) => s.id === appt.serviceId)?.duration ?? 30;
+    const revertedAmount = getAppointmentRevenue(appt);
 
     const updatedAppt: AppointmentItem = {
       ...appt,
@@ -1008,12 +1290,16 @@ export default function App() {
       status: 'Confirmado',
       bankAccountId: undefined,
       bankAccountName: undefined,
+      finalPrice: undefined,
+      commissionRate: undefined,
+      commissionAmount: undefined,
+      completedAt: undefined,
     };
 
     const nextBank = acc
       ? {
           ...acc,
-          balance: roundCurrency(Number(acc.balance) - Number(appt.price)),
+          balance: roundCurrency(Number(acc.balance) - revertedAmount),
         }
       : undefined;
 
@@ -1063,7 +1349,7 @@ export default function App() {
 
     if (acc) {
       showToast(
-        `Atendimento estornado! ${formatBRL(appt.price)} revertido do saldo de ${acc.name}.`
+        `Atendimento estornado! ${formatBRL(revertedAmount)} revertido do saldo de ${acc.name}.`
       );
     } else {
       showToast('Atendimento reaberto para Confirmado.');
@@ -1073,7 +1359,9 @@ export default function App() {
   const handleCompleteAppointment = (
     appointmentId: string,
     payment: PaymentMethod,
-    bankAccountId: string
+    bankAccountId: string,
+    finalPrice?: number,
+    commissionRate?: number
   ) => {
     const current = stateRef.current;
     const appt = current.appointments.find((a) => a.id === appointmentId);
@@ -1082,6 +1370,16 @@ export default function App() {
 
     const apptDuration =
       appt.duration ?? current.services.find((s) => s.id === appt.serviceId)?.duration ?? 30;
+    const barber = current.barbers.find((b) => b.id === appt.barberId);
+    const effectiveFinalPrice = Math.max(
+      0,
+      roundCurrency(typeof finalPrice === 'number' ? finalPrice : Number(appt.price) || 0)
+    );
+    const effectiveRate = Math.min(
+      100,
+      Math.max(0, typeof commissionRate === 'number' ? commissionRate : barber?.commission ?? 0)
+    );
+    const commissionAmount = roundCurrency((effectiveFinalPrice * effectiveRate) / 100);
 
     const updatedAppt: AppointmentItem = {
       ...appt,
@@ -1090,11 +1388,15 @@ export default function App() {
       payment,
       bankAccountId: acc.id,
       bankAccountName: acc.name,
+      finalPrice: effectiveFinalPrice,
+      commissionRate: effectiveRate,
+      commissionAmount,
+      completedAt: new Date().toISOString(),
     };
 
     const nextBank: BankAccountItem = {
       ...acc,
-      balance: roundCurrency(Number(acc.balance) + Number(appt.price)),
+      balance: roundCurrency(Number(acc.balance) + effectiveFinalPrice),
     };
 
     updateState((prev) => {
@@ -1146,11 +1448,12 @@ export default function App() {
     }
 
     showToast(
-      `Atendimento concluído! ${formatBRL(appt.price)} (${payment}) creditado em ${acc.name}.`
+      `Atendimento concluído! ${formatBRL(effectiveFinalPrice)} (${payment}) em ${acc.name} · Comissão: ${formatBRL(commissionAmount)}.`
     );
   };
 
-  const handleAddManualBooking = (data: {
+  const handleSaveManualBooking = (data: {
+    editingId?: string;
     clientName: string;
     clientPhone: string;
     service: ServiceItem;
@@ -1158,20 +1461,131 @@ export default function App() {
     date: string;
     time: string;
     payment: PaymentMethod;
-    status?: 'Confirmado' | 'Aguardando';
+    status: 'Confirmado' | 'Aguardando' | 'Cliente Chegou' | 'Em Atendimento';
+    notes: string;
+    whatsappConsent: boolean;
   }) => {
     const current = stateRef.current;
+    const serviceDurations = new Map(current.services.map((s) => [s.id, s.duration]));
+    const conflict = checkAppointmentConflict({
+      barberId: data.barber.id,
+      date: data.date,
+      time: data.time,
+      durationMin: data.service.duration,
+      appointments: current.appointments,
+      absences: current.absences,
+      shopHours: current.settings.hours,
+      barber: data.barber,
+      serviceDurations,
+      excludeAppointmentId: data.editingId,
+    });
+    if (conflict.hasConflict) {
+      showToast(conflict.message || 'Conflito de horário detectado.', 'error');
+      return;
+    }
+
     const cleanTargetPhone = data.clientPhone.replace(/\D/g, '');
     const existingClient = current.clients.find(
       (c) => c.phone.replace(/\D/g, '') === cleanTargetPhone
     );
+
+    if (data.editingId) {
+      const existingAppt = current.appointments.find((a) => a.id === data.editingId);
+      if (!existingAppt) return;
+
+      const updatedAppt: AppointmentItem = {
+        ...existingAppt,
+        clientName: data.clientName,
+        clientPhone: data.clientPhone,
+        serviceId: data.service.id,
+        serviceName: data.service.name,
+        price: data.service.price,
+        duration: data.service.duration,
+        barberId: data.barber.id,
+        barberName: data.barber.name,
+        date: data.date,
+        time: data.time,
+        payment: data.payment,
+        status: existingAppt.status === 'Concluído' ? 'Concluído' : data.status,
+        notes: data.notes || undefined,
+        whatsappConsent: data.whatsappConsent,
+      };
+
+      updateState((prev) => ({
+        ...prev,
+        appointments: prev.appointments.map((a) =>
+          a.id === updatedAppt.id ? updatedAppt : a
+        ),
+        clients: existingClient
+          ? prev.clients.map((c) =>
+              c.id === existingClient.id
+                ? {
+                    ...c,
+                    name: data.clientName,
+                    whatsappConsent: data.whatsappConsent,
+                    whatsappConsentAt: data.whatsappConsent
+                      ? c.whatsappConsentAt || new Date().toISOString()
+                      : c.whatsappConsentAt,
+                  }
+                : c
+            )
+          : prev.clients,
+      }));
+
+      if (isCloudAdmin) {
+        const tenantId = activeTenantIdRef.current;
+        const ops: Parameters<typeof commitOperationsInBatches>[0] = [
+          {
+            type: 'set',
+            path: tenantDocPath(tenantId, `appointments/${updatedAppt.id}`),
+            data: serializeAppointment(updatedAppt),
+          },
+        ];
+        if (
+          existingAppt.barberId !== data.barber.id ||
+          existingAppt.date !== data.date ||
+          existingAppt.time !== data.time
+        ) {
+          const oldSlotId = getSlotDocId(existingAppt.barberId, existingAppt.date, existingAppt.time);
+          ops.push({ type: 'delete', path: tenantDocPath(tenantId, `busy_slots/${oldSlotId}`) });
+        }
+        const historyPath = getClientHistoryPath(updatedAppt.clientPhone, updatedAppt.id, tenantId);
+        if (historyPath) {
+          ops.push({
+            type: 'set',
+            path: historyPath,
+            data: serializeClientHistoryAppt(updatedAppt),
+          });
+        }
+        void commitOperationsInBatches(ops);
+        void syncBusySlot(
+          updatedAppt.barberId,
+          updatedAppt.date,
+          updatedAppt.time,
+          updatedAppt.status,
+          updatedAppt.duration,
+          updatedAppt.id,
+          tenantId
+        );
+      }
+
+      showToast('Agendamento atualizado com sucesso!');
+      return;
+    }
+
     const clientId = existingClient ? existingClient.id : 'c' + Date.now();
+    const consentTimestamp = data.whatsappConsent
+      ? existingClient?.whatsappConsentAt || new Date().toISOString()
+      : existingClient?.whatsappConsentAt;
 
     const nextClient: ClientItem = existingClient
       ? {
           ...existingClient,
+          name: data.clientName,
           visits: existingClient.visits + 1,
           lastVisit: data.date,
+          whatsappConsent: data.whatsappConsent,
+          whatsappConsentAt: consentTimestamp,
         }
       : {
           id: clientId,
@@ -1179,6 +1593,8 @@ export default function App() {
           phone: data.clientPhone,
           visits: 1,
           lastVisit: data.date,
+          whatsappConsent: data.whatsappConsent,
+          whatsappConsentAt: consentTimestamp,
         };
 
     const initialStatus: AppointmentStatus = data.status || 'Confirmado';
@@ -1198,6 +1614,10 @@ export default function App() {
       time: data.time,
       status: initialStatus,
       payment: data.payment,
+      notes: data.notes || undefined,
+      whatsappConsent: data.whatsappConsent,
+      arrivedAt: initialStatus === 'Cliente Chegou' ? new Date().toISOString() : undefined,
+      startedAt: initialStatus === 'Em Atendimento' ? new Date().toISOString() : undefined,
     };
 
     updateState((prev) => {
@@ -1215,6 +1635,8 @@ export default function App() {
         appointments: [...prev.appointments, newAppt],
       };
     });
+
+    enqueueWhatsAppItem(newAppt, 'Confirmacao', data.whatsappConsent);
 
     if (isCloudAdmin) {
       const tenantId = activeTenantIdRef.current;
@@ -1250,7 +1672,7 @@ export default function App() {
       );
     }
 
-    showToast('Encaixe agendado!');
+    showToast('Agendamento salvo!');
   };
 
   const handleSaveService = (service: ServiceItem, isEdit: boolean) => {
@@ -1302,40 +1724,113 @@ export default function App() {
     }
   };
 
-  const handleSaveBarber = (data: {
+  const handleSaveBarber = async (data: {
     id?: string;
     name: string;
     role: string;
     commission: number;
+    phone?: string;
+    email?: string;
+    username?: string;
+    initialPassword?: string;
   }) => {
     const existing = data.id
       ? stateRef.current.barbers.find((b) => b.id === data.id)
       : undefined;
     const barberObj: BarberItem = existing
-      ? { ...existing, name: data.name, role: data.role, commission: data.commission }
+      ? {
+          ...existing,
+          name: data.name,
+          role: data.role,
+          commission: data.commission,
+          phone: data.phone,
+          email: data.email,
+        }
       : {
           id: 'b' + Date.now(),
           name: data.name,
           role: data.role,
           commission: data.commission,
           active: true,
+          phone: data.phone,
+          email: data.email,
         };
+
+    let createdStaffUser: StaffUserItem | null = null;
+    if (!existing && data.username && data.initialPassword) {
+      const cleanUname = data.username.trim().toLowerCase();
+      const duplicate = (stateRef.current.staffUsers || []).some(
+        (u) => u.username.toLowerCase() === cleanUname
+      );
+      if (!duplicate) {
+        const hash = await hashStaffPassword(data.initialPassword);
+        createdStaffUser = {
+          id: 'st_' + Date.now(),
+          name: data.name,
+          username: cleanUname,
+          passwordHash: hash,
+          role: 'barbeiro',
+          active: true,
+          barberId: barberObj.id,
+          email: data.email,
+        };
+      }
+    }
 
     updateState((prev) => ({
       ...prev,
       barbers: data.id
         ? prev.barbers.map((b) => (b.id === data.id ? barberObj : b))
         : [...prev.barbers, barberObj],
+      staffUsers: createdStaffUser
+        ? [...(prev.staffUsers || []), createdStaffUser]
+        : prev.staffUsers,
+    }));
+
+    if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
+      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
+        {
+          type: 'set',
+          path: tenantDocPath(tenantId, `barbers/${barberObj.id}`),
+          data: serializeBarber(barberObj),
+        },
+      ];
+      if (createdStaffUser) {
+        ops.push({
+          type: 'set',
+          path: tenantDocPath(tenantId, `staff_users/${createdStaffUser.id}`),
+          data: serializeStaffUser(createdStaffUser),
+        });
+      }
+      void commitOperationsInBatches(ops);
+    }
+
+    showToast(
+      createdStaffUser
+        ? 'Profissional e acesso de login criados com sucesso!'
+        : 'Profissional salvo com sucesso!'
+    );
+  };
+
+  const handleSaveBarberSchedule = (barberId: string, workHours: DayHours[]) => {
+    const existing = stateRef.current.barbers.find((b) => b.id === barberId);
+    if (!existing) return;
+    const updated: BarberItem = { ...existing, workHours };
+
+    updateState((prev) => ({
+      ...prev,
+      barbers: prev.barbers.map((b) => (b.id === barberId ? updated : b)),
     }));
 
     if (isCloudAdmin) {
       void writeSingleDoc(
-        tenantDocPath(activeTenantIdRef.current, `barbers/${barberObj.id}`),
-        serializeBarber(barberObj)
+        tenantDocPath(activeTenantIdRef.current, `barbers/${updated.id}`),
+        serializeBarber(updated)
       );
     }
 
-    showToast('Profissional salvo com sucesso!');
+    showToast(`Jornada de ${updated.name} atualizada!`);
   };
 
   const handleConfirmDeleteBarber = (barberId: string, reassignAction: string) => {
@@ -1350,19 +1845,23 @@ export default function App() {
 
     const nextAppointments = current.appointments.map((a) => {
       if (a.barberId !== barberId) return a;
-      let updated: AppointmentItem;
-      if (a.status === 'Aguardando' || a.status === 'Confirmado' || a.status === 'Em Atendimento') {
-        if (targetBarber) {
-          updated = { ...a, barberId: targetBarber.id, barberName: targetBarber.name };
-        } else {
-          updated = { ...a, status: 'Cancelado' as AppointmentStatus };
+      if (
+        a.status === 'Aguardando' ||
+        a.status === 'Confirmado' ||
+        a.status === 'Cliente Chegou' ||
+        a.status === 'Em Atendimento'
+      ) {
+        const updated: AppointmentItem = targetBarber
+          ? { ...a, barberId: targetBarber.id, barberName: targetBarber.name }
+          : { ...a, status: 'Cancelado' as AppointmentStatus };
+        if (!targetBarber) {
           cancelledSlots.push(updated);
         }
-      } else {
-        updated = { ...a, barberName: 'Profissional Removido' };
+        changedAppointments.push(updated);
+        return updated;
       }
-      changedAppointments.push(updated);
-      return updated;
+      // Preserva histórico intacto (Concluído, Cancelado, Faltou mantêm nome, valor e comissão originais)
+      return a;
     });
 
     const removedAbsences = current.absences.filter((abs) => abs.barberId === barberId);
@@ -1404,7 +1903,7 @@ export default function App() {
       void commitOperationsInBatches(ops);
     }
 
-    showToast('Barbeiro removido da equipe.');
+    showToast('Barbeiro removido da equipe. Histórico financeiro preservado.');
   };
 
   const handleSaveAbsence = (absence: BarberAbsenceItem, isEdit: boolean) => {
@@ -2144,6 +2643,441 @@ export default function App() {
     showToast('Categoria excluída.');
   };
 
+  const handleSaveClient = (client: ClientItem, isEdit: boolean) => {
+    updateState((prev) => ({
+      ...prev,
+      clients: isEdit
+        ? prev.clients.map((c) => (c.id === client.id ? client : c))
+        : [client, ...prev.clients],
+    }));
+
+    if (isCloudAdmin) {
+      void writeSingleDoc(
+        tenantDocPath(activeTenantIdRef.current, `clients/${client.id}`),
+        serializeClient(client)
+      );
+    }
+
+    showToast(isEdit ? 'Cliente atualizado!' : 'Cliente cadastrado!');
+  };
+
+  const handleSaveStaffUser = async (data: {
+    id?: string;
+    name: string;
+    username: string;
+    role: StaffRole;
+    barberId?: string;
+    email?: string;
+    active: boolean;
+    password?: string;
+  }): Promise<boolean> => {
+    const current = stateRef.current;
+    const list = current.staffUsers || [];
+    const cleanUsername = data.username.trim().toLowerCase();
+    const duplicate = list.some(
+      (u) => u.id !== data.id && u.username.trim().toLowerCase() === cleanUsername
+    );
+    if (duplicate) {
+      showToast(`O usuário "${cleanUsername}" já está cadastrado.`, 'error');
+      return false;
+    }
+
+    const existing = data.id ? list.find((u) => u.id === data.id) : undefined;
+    let passwordHash = existing?.passwordHash || '';
+    if (data.password && data.password.trim().length > 0) {
+      passwordHash = await hashStaffPassword(data.password.trim());
+    }
+
+    const userObj: StaffUserItem = {
+      id: existing ? existing.id : 'st_' + Date.now(),
+      name: data.name.trim(),
+      username: cleanUsername,
+      passwordHash,
+      role: data.role,
+      barberId: data.role === 'barbeiro' ? data.barberId : undefined,
+      email: data.email?.trim() || undefined,
+      active: data.active,
+    };
+
+    updateState((prev) => ({
+      ...prev,
+      staffUsers: existing
+        ? (prev.staffUsers || []).map((u) => (u.id === userObj.id ? userObj : u))
+        : [...(prev.staffUsers || []), userObj],
+    }));
+
+    if (isCloudAdmin) {
+      void writeSingleDoc(
+        tenantDocPath(activeTenantIdRef.current, `staff_users/${userObj.id}`),
+        serializeStaffUser(userObj)
+      );
+    }
+
+    showToast(existing ? 'Acesso da equipe atualizado!' : 'Novo usuário da equipe criado!');
+    return true;
+  };
+
+  const handleResetStaffPassword = async (userId: string, newPassword: string) => {
+    const list = stateRef.current.staffUsers || [];
+    const target = list.find((u) => u.id === userId);
+    if (!target) return;
+    const hash = await hashStaffPassword(newPassword.trim());
+    const updated: StaffUserItem = { ...target, passwordHash: hash };
+
+    updateState((prev) => ({
+      ...prev,
+      staffUsers: (prev.staffUsers || []).map((u) => (u.id === userId ? updated : u)),
+    }));
+
+    if (isCloudAdmin) {
+      void writeSingleDoc(
+        tenantDocPath(activeTenantIdRef.current, `staff_users/${updated.id}`),
+        serializeStaffUser(updated)
+      );
+    }
+
+    showToast(`Senha de ${updated.name} redefinida com sucesso!`);
+  };
+
+  const handleToggleStaffUserActive = (userId: string) => {
+    const list = stateRef.current.staffUsers || [];
+    const target = list.find((u) => u.id === userId);
+    if (!target) return;
+    if (
+      target.role === 'proprietario' &&
+      target.active &&
+      list.filter((u) => u.role === 'proprietario' && u.active).length <= 1
+    ) {
+      showToast('Mantenha pelo menos um perfil de Proprietário ativo.', 'error');
+      return;
+    }
+
+    const updated: StaffUserItem = { ...target, active: !target.active };
+    updateState((prev) => ({
+      ...prev,
+      staffUsers: (prev.staffUsers || []).map((u) => (u.id === userId ? updated : u)),
+    }));
+
+    if (isCloudAdmin) {
+      void writeSingleDoc(
+        tenantDocPath(activeTenantIdRef.current, `staff_users/${updated.id}`),
+        serializeStaffUser(updated)
+      );
+    }
+
+    showToast(`${updated.name}: acesso ${updated.active ? 'ativado' : 'desativado'}.`);
+  };
+
+  const handleDeleteStaffUser = (userId: string) => {
+    const list = stateRef.current.staffUsers || [];
+    const target = list.find((u) => u.id === userId);
+    if (!target) return;
+    if (
+      target.role === 'proprietario' &&
+      list.filter((u) => u.role === 'proprietario').length <= 1
+    ) {
+      showToast('Não é possível remover o único Proprietário.', 'error');
+      return;
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      staffUsers: (prev.staffUsers || []).filter((u) => u.id !== userId),
+    }));
+
+    if (isCloudAdmin) {
+      void deleteSingleDoc(tenantDocPath(activeTenantIdRef.current, `staff_users/${userId}`));
+    }
+
+    showToast(`Usuário ${target.name} removido.`);
+  };
+
+  const handleUpdateWhatsAppSettings = (patch: Partial<WhatsAppSettings>) => {
+    const current = stateRef.current;
+    const nextWs: WhatsAppSettings = {
+      simulationMode: current.whatsappSettings?.simulationMode ?? true,
+      autoProcess: current.whatsappSettings?.autoProcess ?? false,
+      reminderHoursBefore: current.whatsappSettings?.reminderHoursBefore ?? 2,
+      ...patch,
+    };
+
+    updateState((prev) => ({
+      ...prev,
+      whatsappSettings: nextWs,
+    }));
+
+    if (isCloudAdmin) {
+      void writeSingleDoc(
+        tenantDocPath(activeTenantIdRef.current, 'shop_private/config'),
+        serializeShopPrivate(
+          current.settings,
+          current.expenseCategories,
+          current.incomeCategories,
+          nextWs
+        )
+      );
+    }
+
+    showToast('Configurações da fila WhatsApp atualizadas!');
+  };
+
+  const handleProcessWhatsAppQueue = useCallback(
+    (targetIds?: string[], simulateFailureId?: string) => {
+      const current = stateRef.current;
+      const queue = current.whatsappQueue || [];
+      const simMode = current.whatsappSettings?.simulationMode ?? true;
+      const targets = queue.filter((m) => {
+        if (targetIds && targetIds.length > 0) return targetIds.includes(m.id);
+        return m.status === 'Pendente';
+      });
+
+      if (targets.length === 0) {
+        if (!targetIds) {
+          showToast('Não há mensagens pendentes na fila.');
+        }
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const updatedMsgs: Record<string, WhatsAppMessageItem> = {};
+      const newLogs: WhatsAppDispatchLog[] = [];
+
+      targets.forEach((m, idx) => {
+        const clientMatch = current.clients.find(
+          (c) => normalizePhoneDigits(c.phone) === normalizePhoneDigits(m.clientPhone)
+        );
+        const hasConsent = m.consentGranted && (clientMatch ? clientMatch.whatsappConsent !== false : true);
+
+        if (!hasConsent) {
+          const blockedMsg: WhatsAppMessageItem = {
+            ...m,
+            status: 'Sem Consentimento',
+            processedAt: nowIso,
+            lastError: 'Cliente não autorizou mensagens pelo WhatsApp.',
+          };
+          updatedMsgs[m.id] = blockedMsg;
+          newLogs.push({
+            id: `wal_${Date.now()}_${idx}`,
+            messageId: m.id,
+            clientName: m.clientName,
+            messageType: m.messageType,
+            mode: simMode ? 'simulacao' : 'real',
+            outcome: 'bloqueado',
+            detail: 'Bloqueado por falta de consentimento LGPD/WhatsApp.',
+            timestamp: nowIso,
+          });
+          return;
+        }
+
+        if (simulateFailureId === m.id) {
+          const failedMsg: WhatsAppMessageItem = {
+            ...m,
+            status: 'Falhou',
+            attempts: (m.attempts || 0) + 1,
+            processedAt: nowIso,
+            lastError: 'Erro simulado de conexão com gateway WhatsApp.',
+          };
+          updatedMsgs[m.id] = failedMsg;
+          newLogs.push({
+            id: `wal_${Date.now()}_${idx}`,
+            messageId: m.id,
+            clientName: m.clientName,
+            messageType: m.messageType,
+            mode: simMode ? 'simulacao' : 'real',
+            outcome: 'falha',
+            detail: `Tentativa #${failedMsg.attempts} falhou (disponível para reenvio).`,
+            timestamp: nowIso,
+          });
+          return;
+        }
+
+        const cleanPhone = normalizePhoneDigits(m.clientPhone);
+        if (cleanPhone.length < 8) {
+          const failedMsg: WhatsAppMessageItem = {
+            ...m,
+            status: 'Falhou',
+            attempts: (m.attempts || 0) + 1,
+            processedAt: nowIso,
+            lastError: 'Número de telefone inválido para WhatsApp.',
+          };
+          updatedMsgs[m.id] = failedMsg;
+          newLogs.push({
+            id: `wal_${Date.now()}_${idx}`,
+            messageId: m.id,
+            clientName: m.clientName,
+            messageType: m.messageType,
+            mode: simMode ? 'simulacao' : 'real',
+            outcome: 'falha',
+            detail: 'Número de telefone incompleto ou inválido.',
+            timestamp: nowIso,
+          });
+          return;
+        }
+
+        const sentMsg: WhatsAppMessageItem = {
+          ...m,
+          status: simMode ? 'Simulado' : 'Enviado',
+          attempts: (m.attempts || 0) + 1,
+          processedAt: nowIso,
+          lastError: undefined,
+        };
+        updatedMsgs[m.id] = sentMsg;
+        newLogs.push({
+          id: `wal_${Date.now()}_${idx}`,
+          messageId: m.id,
+          clientName: m.clientName,
+          messageType: m.messageType,
+          mode: simMode ? 'simulacao' : 'real',
+          outcome: 'sucesso',
+          detail: simMode
+            ? `Disparo simulado com sucesso para ${m.clientPhone}.`
+            : `Mensagem enfileirada/enviada para ${m.clientPhone}.`,
+          timestamp: nowIso,
+        });
+      });
+
+      updateState((prev) => ({
+        ...prev,
+        whatsappQueue: (prev.whatsappQueue || []).map((m) => updatedMsgs[m.id] || m),
+        whatsappLogs: [...newLogs, ...(prev.whatsappLogs || [])].slice(0, 200),
+      }));
+
+      if (isCloudAdmin) {
+        const tenantId = activeTenantIdRef.current;
+        const ops: Parameters<typeof commitOperationsInBatches>[0] = [];
+        Object.values(updatedMsgs).forEach((m) => {
+          ops.push({
+            type: 'set',
+            path: tenantDocPath(tenantId, `whatsapp_queue/${m.id}`),
+            data: serializeWhatsAppMessage(m),
+          });
+        });
+        newLogs.forEach((l) => {
+          ops.push({
+            type: 'set',
+            path: tenantDocPath(tenantId, `whatsapp_logs/${l.id}`),
+            data: serializeWhatsAppLog(l),
+          });
+        });
+        void commitOperationsInBatches(ops);
+      }
+
+      const failCount = newLogs.filter((l) => l.outcome === 'falha').length;
+      const okCount = newLogs.filter((l) => l.outcome === 'sucesso').length;
+      if (simulateFailureId) {
+        showToast('Falha simulada registrada na fila para testar repetição.', 'error');
+      } else if (failCount > 0 && okCount === 0) {
+        showToast(`${failCount} envio(s) falharam. Use "Repetir Falhas" para reenviar.`, 'error');
+      } else {
+        showToast(
+          `${okCount} mensagem(ns) ${simMode ? 'simulada(s)' : 'processada(s)'} com sucesso!`
+        );
+      }
+    },
+    [isCloudAdmin, showToast, updateState]
+  );
+
+  const handleRetryFailedWhatsApp = () => {
+    const queue = stateRef.current.whatsappQueue || [];
+    const failed = queue.filter((m) => m.status === 'Falhou');
+    if (failed.length === 0) {
+      showToast('Nenhuma falha pendente para reenvio.');
+      return;
+    }
+
+    const retriedIds = failed.map((m) => m.id);
+    updateState((prev) => ({
+      ...prev,
+      whatsappQueue: (prev.whatsappQueue || []).map((m) =>
+        retriedIds.includes(m.id) ? { ...m, status: 'Pendente' } : m
+      ),
+    }));
+
+    setTimeout(() => {
+      handleProcessWhatsAppQueue(retriedIds);
+    }, 30);
+  };
+
+  const handleEnqueueReminders = () => {
+    const current = stateRef.current;
+    const today = getTodayStr();
+    const existingQueue = current.whatsappQueue || [];
+    const candidates = current.appointments.filter(
+      (a) =>
+        a.date >= today &&
+        (a.status === 'Aguardando' || a.status === 'Confirmado') &&
+        !existingQueue.some((q) => q.appointmentId === a.id && q.messageType === 'Lembrete')
+    );
+
+    if (candidates.length === 0) {
+      showToast('Todos os agendamentos ativos já possuem lembrete na fila.');
+      return;
+    }
+
+    const createdItems: WhatsAppMessageItem[] = candidates.map((a, idx) => {
+      const client = current.clients.find(
+        (c) =>
+          c.id === a.clientId ||
+          normalizePhoneDigits(c.phone) === normalizePhoneDigits(a.clientPhone)
+      );
+      const consent = a.whatsappConsent ?? client?.whatsappConsent ?? true;
+      return {
+        id: `wa_rem_${a.id}_${Date.now()}_${idx}`,
+        appointmentId: a.id,
+        clientName: a.clientName,
+        clientPhone: a.clientPhone,
+        barberName: a.barberName,
+        appointmentDate: a.date,
+        appointmentTime: a.time,
+        messageType: 'Lembrete',
+        messageText: buildWhatsAppMessageText({
+          shopName: current.settings.name,
+          clientName: a.clientName,
+          serviceName: a.serviceName,
+          barberName: a.barberName,
+          date: a.date,
+          time: a.time,
+          type: 'Lembrete',
+        }),
+        status: consent ? 'Pendente' : 'Sem Consentimento',
+        attempts: 0,
+        scheduledFor: new Date().toISOString(),
+        consentGranted: consent,
+      };
+    });
+
+    updateState((prev) => ({
+      ...prev,
+      whatsappQueue: [...createdItems, ...(prev.whatsappQueue || [])],
+    }));
+
+    if (isCloudAdmin) {
+      const tenantId = activeTenantIdRef.current;
+      void commitOperationsInBatches(
+        createdItems.map((m) => ({
+          type: 'set' as const,
+          path: tenantDocPath(tenantId, `whatsapp_queue/${m.id}`),
+          data: serializeWhatsAppMessage(m),
+        }))
+      );
+    }
+
+    showToast(`${createdItems.length} lembrete(s) adicionado(s) à fila WhatsApp!`);
+  };
+
+  useEffect(() => {
+    if (!isAuthenticated || !state.whatsappSettings?.autoProcess) return;
+    const timer = setInterval(() => {
+      const hasPending = (stateRef.current.whatsappQueue || []).some(
+        (m) => m.status === 'Pendente'
+      );
+      if (hasPending) {
+        handleProcessWhatsAppQueue();
+      }
+    }, 20000);
+    return () => clearInterval(timer);
+  }, [isAuthenticated, state.whatsappSettings?.autoProcess, handleProcessWhatsAppQueue]);
+
   const handleSaveSettings = (settings: ShopSettings) => {
     const current = stateRef.current;
     updateState((prev) => ({ ...prev, settings }));
@@ -2162,7 +3096,8 @@ export default function App() {
           data: serializeShopPrivate(
             settings,
             current.expenseCategories,
-            current.incomeCategories
+            current.incomeCategories,
+            current.whatsappSettings
           ),
         },
       ]);
@@ -2170,6 +3105,16 @@ export default function App() {
 
     showToast('Configurações da barbearia salvas!');
   };
+
+  const resolvedStaffRole: StaffRole = isCloudAdmin
+    ? accessProfile?.role === 'secundario'
+      ? 'recepcionista'
+      : 'proprietario'
+    : staffSession?.role || 'proprietario';
+  const resolvedBarberId = isCloudAdmin ? undefined : staffSession?.barberId;
+  const resolvedUserDisplayName = isCloudAdmin
+    ? firebaseUser?.email || accessProfile?.email || 'Conta Google'
+    : staffSession?.name || state.settings.adminUser;
 
   return (
     <>
@@ -2187,20 +3132,33 @@ export default function App() {
       ) : (
         <AdminPanel
           state={state}
+          staffRole={resolvedStaffRole}
+          loggedBarberId={resolvedBarberId}
+          loggedUserName={resolvedUserDisplayName}
           onSwitchToClientView={() => setViewMode('client')}
           onLogout={handleLogout}
           onUpdateApptStatus={handleUpdateApptStatus}
           onCompleteAppointment={handleCompleteAppointment}
           onRevertAppointment={handleRevertAppointment}
-          onAddManualBooking={handleAddManualBooking}
+          onSaveBooking={handleSaveManualBooking}
           onSaveService={handleSaveService}
           onDeleteService={handleDeleteService}
           onToggleBarberActive={handleToggleBarberActive}
           onSaveBarber={handleSaveBarber}
+          onSaveBarberSchedule={handleSaveBarberSchedule}
           onConfirmDeleteBarber={handleConfirmDeleteBarber}
           onSaveAbsence={handleSaveAbsence}
           onDeleteAbsence={handleDeleteAbsence}
+          onSaveClient={handleSaveClient}
           onConfirmDeleteClient={handleConfirmDeleteClient}
+          onSaveStaffUser={handleSaveStaffUser}
+          onResetStaffPassword={handleResetStaffPassword}
+          onToggleStaffUserActive={handleToggleStaffUserActive}
+          onDeleteStaffUser={handleDeleteStaffUser}
+          onUpdateWhatsAppSettings={handleUpdateWhatsAppSettings}
+          onProcessWhatsAppQueue={handleProcessWhatsAppQueue}
+          onRetryFailedWhatsApp={handleRetryFailedWhatsApp}
+          onEnqueueReminders={handleEnqueueReminders}
           onSaveBankAccount={handleSaveBankAccount}
           onDeleteBankAccount={handleDeleteBankAccount}
           onSaveExpense={handleSaveExpense}
@@ -2236,6 +3194,7 @@ export default function App() {
         adminPass={state.settings.adminPass}
         onClose={() => setLoginModalOpen(false)}
         onLoginSuccess={handleLoginSuccess}
+        onProfileLogin={handleProfileLogin}
         onGoogleLogin={handleGoogleLogin}
       />
     </>

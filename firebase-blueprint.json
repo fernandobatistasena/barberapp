@@ -99,6 +99,9 @@
         "incomeCategories": {
           "type": "array"
         },
+        "whatsappSettings": {
+          "type": "object"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
@@ -190,6 +193,17 @@
         "active": {
           "type": "boolean"
         },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "workHours": {
+          "type": "array"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
@@ -219,7 +233,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["Confirmado", "Em Atendimento", "Concluído"]
+          "enum": ["Aguardando", "Confirmado", "Cliente Chegou", "Em Atendimento", "Concluído", "Faltou"]
         },
         "duration": {
           "type": "number"
@@ -296,6 +310,9 @@
           "type": "string",
           "maxLength": 500
         },
+        "whatsappConsent": {
+          "type": "boolean"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -342,6 +359,17 @@
           "type": "string",
           "maxLength": 20
         },
+        "whatsappConsent": {
+          "type": "boolean"
+        },
+        "whatsappConsentAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
@@ -387,6 +415,15 @@
         "price": {
           "type": "number"
         },
+        "finalPrice": {
+          "type": "number"
+        },
+        "commissionRate": {
+          "type": "number"
+        },
+        "commissionAmount": {
+          "type": "number"
+        },
         "duration": {
           "type": "number"
         },
@@ -416,7 +453,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["Confirmado", "Em Atendimento", "Concluído", "Cancelado"]
+          "enum": ["Aguardando", "Confirmado", "Cliente Chegou", "Em Atendimento", "Concluído", "Faltou", "Cancelado"]
         },
         "payment": {
           "type": "string",
@@ -429,6 +466,21 @@
         "bankAccountName": {
           "type": "string",
           "maxLength": 120
+        },
+        "whatsappConsent": {
+          "type": "boolean"
+        },
+        "arrivedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "startedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "completedAt": {
+          "type": "string",
+          "maxLength": 40
         },
         "updatedAt": {
           "type": "string",
@@ -632,6 +684,10 @@
           "minLength": 1,
           "maxLength": 120
         },
+        "absenceType": {
+          "type": "string",
+          "enum": ["Folga", "Férias", "Bloqueio"]
+        },
         "startDate": {
           "type": "string",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
@@ -736,11 +792,14 @@
         },
         "status": {
           "type": "string",
-          "enum": ["Confirmado", "Em Atendimento", "Concluído", "Cancelado"]
+          "enum": ["Aguardando", "Confirmado", "Cliente Chegou", "Em Atendimento", "Concluído", "Faltou", "Cancelado"]
         },
         "payment": {
           "type": "string",
           "enum": ["PIX", "Cartão Débito", "Cartão Crédito", "Dinheiro", "Pix", "Cartão"]
+        },
+        "whatsappConsent": {
+          "type": "boolean"
         },
         "updatedAt": {
           "type": "string",
@@ -870,6 +929,64 @@
         }
       },
       "required": ["id", "email", "name", "companyId", "companyName", "role", "createdAt", "updatedAt"]
+    },
+    "StaffUser": {
+      "title": "StaffUser",
+      "description": "Local operational staff account with hashed password and role access.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "passwordHash": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["proprietario", "recepcionista", "barbeiro"] },
+        "active": { "type": "boolean" },
+        "barberId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "username", "passwordHash", "role", "active", "updatedAt"]
+    },
+    "WhatsAppMessage": {
+      "title": "WhatsAppMessage",
+      "description": "Queued or processed WhatsApp confirmation, reminder, or cancellation notice.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "appointmentId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "clientPhone": { "type": "string", "maxLength": 30 },
+        "barberName": { "type": "string", "maxLength": 120 },
+        "appointmentDate": { "type": "string", "maxLength": 10 },
+        "appointmentTime": { "type": "string", "maxLength": 5 },
+        "messageType": { "type": "string", "enum": ["Confirmacao", "Lembrete", "Cancelamento"] },
+        "messageText": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["Pendente", "Simulado", "Enviado", "Falhou", "Sem Consentimento"] },
+        "attempts": { "type": "number" },
+        "scheduledFor": { "type": "string", "maxLength": 40 },
+        "consentGranted": { "type": "boolean" },
+        "processedAt": { "type": "string", "maxLength": 40 },
+        "lastError": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "appointmentId", "clientName", "clientPhone", "barberName", "appointmentDate", "appointmentTime", "messageType", "messageText", "status", "attempts", "scheduledFor", "consentGranted", "updatedAt"]
+    },
+    "WhatsAppDispatchLog": {
+      "title": "WhatsAppDispatchLog",
+      "description": "Audit log of WhatsApp dispatch attempts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "messageId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "maxLength": 120 },
+        "messageType": { "type": "string", "enum": ["Confirmacao", "Lembrete", "Cancelamento"] },
+        "mode": { "type": "string", "enum": ["simulacao", "real"] },
+        "outcome": { "type": "string", "enum": ["sucesso", "falha", "bloqueado"] },
+        "detail": { "type": "string", "maxLength": 300 },
+        "timestamp": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "messageId", "clientName", "messageType", "mode", "outcome", "detail", "timestamp", "updatedAt"]
     }
   },
   "firestore": {
@@ -941,6 +1058,18 @@
       "schema": { "$ref": "#/entities/FinancialEntry" },
       "description": "Admin-only manual ledger entries."
     },
+    "/staff_users/{userId}": {
+      "schema": { "$ref": "#/entities/StaffUser" },
+      "description": "Operational staff user profiles and hashed PINs."
+    },
+    "/whatsapp_queue/{msgId}": {
+      "schema": { "$ref": "#/entities/WhatsAppMessage" },
+      "description": "WhatsApp message confirmation and reminder queue."
+    },
+    "/whatsapp_logs/{logId}": {
+      "schema": { "$ref": "#/entities/WhatsAppDispatchLog" },
+      "description": "WhatsApp dispatch audit history."
+    },
     "/companies/{companyId}/shop_public/{docId}": {
       "schema": { "$ref": "#/entities/ShopPublic" },
       "description": "Company-isolated public shop profile, address, and business hours."
@@ -996,6 +1125,18 @@
     "/companies/{companyId}/financial_entries/{entryId}": {
       "schema": { "$ref": "#/entities/FinancialEntry" },
       "description": "Company-isolated manual financial ledger entries."
+    },
+    "/companies/{companyId}/staff_users/{userId}": {
+      "schema": { "$ref": "#/entities/StaffUser" },
+      "description": "Company-isolated operational staff accounts."
+    },
+    "/companies/{companyId}/whatsapp_queue/{msgId}": {
+      "schema": { "$ref": "#/entities/WhatsAppMessage" },
+      "description": "Company-isolated WhatsApp message queue."
+    },
+    "/companies/{companyId}/whatsapp_logs/{logId}": {
+      "schema": { "$ref": "#/entities/WhatsAppDispatchLog" },
+      "description": "Company-isolated WhatsApp dispatch history."
     }
   }
 }

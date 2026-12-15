@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessSessionInfo,
   AdminTab,
@@ -13,22 +13,34 @@ import {
   CompanyAccessUser,
   CompanyItem,
   CompanyUserRole,
+  DayHours,
   ExpenseItem,
   FinancialEntryItem,
   PaymentMethod,
   ServiceItem,
   ShopSettings,
+  StaffRole,
+  StaffUserItem,
+  WhatsAppSettings,
 } from '../types/barber';
 import {
   INDIVIDUAL_TENANT_ID,
+  buildWeekDates,
+  downloadCsvFile,
   formatBRL,
+  getAppointmentCommission,
+  getAppointmentRevenue,
+  getEffectiveBarberHours,
   getTodayStr,
+  shiftDateStr,
 } from '../data/defaultState';
 import { OWNER_ADMIN_EMAIL } from '../firebase';
 import {
   AbsenceModal,
   BankAccountModal,
   BarberModal,
+  BarberScheduleModal,
+  ClientModal,
   CompleteAppointmentModal,
   DeleteBarberModal,
   DeleteClientModal,
@@ -38,21 +50,29 @@ import {
   FinancialEntryModal,
   NewBookingModal,
   PayExpenseModal,
+  ResetPasswordModal,
   ServiceModal,
+  StaffAccountModal,
 } from './AdminModals';
 
 interface AdminPanelProps {
   state: AppState;
+  staffRole?: StaffRole;
+  loggedBarberId?: string;
+  loggedUserName?: string;
   onSwitchToClientView: () => void;
   onLogout: () => void;
   onUpdateApptStatus: (id: string, status: AppointmentStatus) => void;
   onCompleteAppointment: (
     appointmentId: string,
     payment: PaymentMethod,
-    bankAccountId: string
+    bankAccountId: string,
+    finalPrice?: number,
+    commissionRate?: number
   ) => void;
   onRevertAppointment: (appointmentId: string) => void;
-  onAddManualBooking: (data: {
+  onSaveBooking: (data: {
+    editingId?: string;
     clientName: string;
     clientPhone: string;
     service: ServiceItem;
@@ -60,16 +80,46 @@ interface AdminPanelProps {
     date: string;
     time: string;
     payment: PaymentMethod;
-    status?: 'Confirmado' | 'Aguardando';
+    status: 'Confirmado' | 'Aguardando' | 'Cliente Chegou' | 'Em Atendimento';
+    notes: string;
+    whatsappConsent: boolean;
   }) => void;
   onSaveService: (service: ServiceItem, isEdit: boolean) => void;
   onDeleteService: (id: string) => void;
   onToggleBarberActive: (id: string) => void;
-  onSaveBarber: (data: { id?: string; name: string; role: string; commission: number }) => void;
+  onSaveBarber: (data: {
+    id?: string;
+    name: string;
+    role: string;
+    commission: number;
+    phone?: string;
+    email?: string;
+    username?: string;
+    initialPassword?: string;
+  }) => Promise<void> | void;
+  onSaveBarberSchedule: (barberId: string, workHours: DayHours[]) => void;
   onConfirmDeleteBarber: (barberId: string, reassignAction: string) => void;
   onSaveAbsence: (absence: BarberAbsenceItem, isEdit: boolean) => void;
   onDeleteAbsence: (id: string) => void;
+  onSaveClient: (client: ClientItem, isEdit: boolean) => void;
   onConfirmDeleteClient: (clientId: string, mode: 'keep_finance' | 'purge_all') => void;
+  onSaveStaffUser: (data: {
+    id?: string;
+    name: string;
+    username: string;
+    role: StaffRole;
+    barberId?: string;
+    email?: string;
+    active: boolean;
+    password?: string;
+  }) => Promise<boolean>;
+  onResetStaffPassword: (userId: string, newPassword: string) => Promise<void> | void;
+  onToggleStaffUserActive: (userId: string) => void;
+  onDeleteStaffUser: (userId: string) => void;
+  onUpdateWhatsAppSettings: (patch: Partial<WhatsAppSettings>) => void;
+  onProcessWhatsAppQueue: (targetIds?: string[], simulateFailureId?: string) => void;
+  onRetryFailedWhatsApp: () => void;
+  onEnqueueReminders: () => void;
   onSaveBankAccount: (account: BankAccountItem, isEdit: boolean) => void;
   onDeleteBankAccount: (id: string) => void;
   onSaveExpense: (data: {
@@ -113,46 +163,69 @@ interface AdminPanelProps {
 
 const TAB_TITLES: Record<AdminTab, string> = {
   dashboard: 'Dashboard',
+  'meu-dia': 'Meu Dia Operacional',
   agenda: 'Agenda de Horários',
   servicos: 'Catálogo de Serviços',
   equipe: 'Barbeiros & Equipe',
-  ausencias: 'Ausências & Folgas',
+  ausencias: 'Ausências & Bloqueios',
   clientes: 'Base de Clientes',
-  financeiro: 'Controle Financeiro',
+  financeiro: 'Painel Financeiro (Proprietário)',
+  whatsapp: 'WhatsApp & Lembretes',
   empresas: 'Empresas & Acessos',
   configuracoes: 'Configurações da Loja',
 };
 
 const NAV_ITEMS: { id: AdminTab; icon: string; label: string }[] = [
   { id: 'dashboard', icon: 'fa-chart-line', label: 'Dashboard' },
+  { id: 'meu-dia', icon: 'fa-clipboard-check', label: 'Meu Dia' },
   { id: 'agenda', icon: 'fa-calendar-days', label: 'Agenda' },
   { id: 'servicos', icon: 'fa-scissors', label: 'Serviços' },
-  { id: 'equipe', icon: 'fa-user-tie', label: 'Barbeiros / Equipe' },
+  { id: 'equipe', icon: 'fa-user-tie', label: 'Equipe & Jornadas' },
   { id: 'ausencias', icon: 'fa-plane-departure', label: 'Ausências' },
   { id: 'clientes', icon: 'fa-users', label: 'Clientes' },
   { id: 'financeiro', icon: 'fa-wallet', label: 'Financeiro' },
+  { id: 'whatsapp', icon: 'fa-paper-plane', label: 'WhatsApp' },
   { id: 'empresas', icon: 'fa-building-shield', label: 'Empresas & Acessos' },
   { id: 'configuracoes', icon: 'fa-gear', label: 'Configurações' },
 ];
 
-type FinanceSubTab = 'resumo' | 'lancamentos' | 'despesas' | 'contas' | 'categorias';
+type FinanceSubTab =
+  | 'resumo'
+  | 'relatorios'
+  | 'lancamentos'
+  | 'despesas'
+  | 'contas'
+  | 'categorias';
 
 export function AdminPanel({
   state,
+  staffRole = 'proprietario',
+  loggedBarberId,
+  loggedUserName,
   onSwitchToClientView,
   onLogout,
   onUpdateApptStatus,
   onCompleteAppointment,
   onRevertAppointment,
-  onAddManualBooking,
+  onSaveBooking,
   onSaveService,
   onDeleteService,
   onToggleBarberActive,
   onSaveBarber,
+  onSaveBarberSchedule,
   onConfirmDeleteBarber,
   onSaveAbsence,
   onDeleteAbsence,
+  onSaveClient,
   onConfirmDeleteClient,
+  onSaveStaffUser,
+  onResetStaffPassword,
+  onToggleStaffUserActive,
+  onDeleteStaffUser,
+  onUpdateWhatsAppSettings,
+  onProcessWhatsAppQueue,
+  onRetryFailedWhatsApp,
+  onEnqueueReminders,
   onSaveBankAccount,
   onDeleteBankAccount,
   onSaveExpense,
@@ -180,7 +253,9 @@ export function AdminPanel({
   onSaveAccessUser,
   onDeleteAccessUser,
 }: AdminPanelProps) {
-  const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<AdminTab>(
+    staffRole === 'barbeiro' ? 'meu-dia' : 'dashboard'
+  );
   const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>('resumo');
 
   // Empresas & Acessos form/filter state
@@ -201,11 +276,20 @@ export function AdminPanel({
   const currentMonthStr = todayStr.slice(0, 7);
   const [dashboardMonth, setDashboardMonth] = useState<string>(currentMonthStr);
 
+  // Meu Dia operational screen state
+  const [meuDiaBarberId, setMeuDiaBarberId] = useState<string>(
+    () => loggedBarberId || state.barbers[0]?.id || ''
+  );
+  const [meuDiaDate, setMeuDiaDate] = useState<string>(todayStr);
+
   // Agenda filters (default to today for clean Kanban queue)
   const [agendaDateFilter, setAgendaDateFilter] = useState(todayStr);
-  const [agendaBarberFilter, setAgendaBarberFilter] = useState('all');
+  const [agendaBarberFilter, setAgendaBarberFilter] = useState(
+    staffRole === 'barbeiro' && loggedBarberId ? loggedBarberId : 'all'
+  );
   const [agendaStatusFilter, setAgendaStatusFilter] = useState('all');
-  const [agendaViewMode, setAgendaViewMode] = useState<'kanban' | 'list'>('kanban');
+  const [agendaViewMode, setAgendaViewMode] = useState<'kanban' | 'weekly' | 'list'>('kanban');
+  const [weeklyAnchorDate, setWeeklyAnchorDate] = useState<string>(todayStr);
 
   // Absence filters
   const [absenceBarberFilter, setAbsenceBarberFilter] = useState('all');
@@ -213,6 +297,12 @@ export function AdminPanel({
 
   // Client search
   const [clientSearch, setClientSearch] = useState('');
+
+  // Owner Finance global filters
+  const [finStartDate, setFinStartDate] = useState('');
+  const [finEndDate, setFinEndDate] = useState('');
+  const [finBarberFilter, setFinBarberFilter] = useState('all');
+  const [finPaymentFilter, setFinPaymentFilter] = useState('all');
 
   // Expense filters
   const [expenseStatusFilter, setExpenseStatusFilter] = useState<'all' | 'Pendente' | 'Pago'>('all');
@@ -226,6 +316,7 @@ export function AdminPanel({
 
   // Modals state
   const [showNewBookingModal, setShowNewBookingModal] = useState(false);
+  const [editingAppointment, setEditingAppointment] = useState<AppointmentItem | null>(null);
   const [newBookingDefaultBarberId, setNewBookingDefaultBarberId] = useState<string | undefined>(
     undefined
   );
@@ -235,10 +326,16 @@ export function AdminPanel({
   const [editingService, setEditingService] = useState<ServiceItem | null>(null);
   const [barberModalOpen, setBarberModalOpen] = useState(false);
   const [editingBarber, setEditingBarber] = useState<BarberItem | null>(null);
+  const [scheduleBarber, setScheduleBarber] = useState<BarberItem | null>(null);
   const [barberToDelete, setBarberToDelete] = useState<BarberItem | null>(null);
   const [absenceModalOpen, setAbsenceModalOpen] = useState(false);
   const [editingAbsence, setEditingAbsence] = useState<BarberAbsenceItem | null>(null);
+  const [clientModalOpen, setClientModalOpen] = useState(false);
+  const [editingClient, setEditingClient] = useState<ClientItem | null>(null);
   const [clientToDelete, setClientToDelete] = useState<ClientItem | null>(null);
+  const [staffModalOpen, setStaffModalOpen] = useState(false);
+  const [editingStaffUser, setEditingStaffUser] = useState<StaffUserItem | null>(null);
+  const [resetPasswordUser, setResetPasswordUser] = useState<StaffUserItem | null>(null);
 
   // Finance modals
   const [bankAccountModalOpen, setBankAccountModalOpen] = useState(false);
@@ -269,12 +366,54 @@ export function AdminPanel({
 
   const isMaster = accessProfile?.role === 'master';
   const isSecondary = accessProfile?.role === 'secundario';
+  const isOwnerRole = staffRole === 'proprietario';
+  const isBarberRole = staffRole === 'barbeiro';
+
+  const allowedTabsForRole: AdminTab[] = useMemo(() => {
+    if (staffRole === 'barbeiro') {
+      return ['meu-dia', 'agenda', 'ausencias'];
+    }
+    if (staffRole === 'recepcionista') {
+      return [
+        'dashboard',
+        'meu-dia',
+        'agenda',
+        'servicos',
+        'equipe',
+        'ausencias',
+        'clientes',
+        'whatsapp',
+      ];
+    }
+    const all: AdminTab[] = [
+      'dashboard',
+      'meu-dia',
+      'agenda',
+      'servicos',
+      'equipe',
+      'ausencias',
+      'clientes',
+      'financeiro',
+      'whatsapp',
+      'empresas',
+      'configuracoes',
+    ];
+    return isSecondary ? all.filter((t) => t !== 'empresas') : all;
+  }, [staffRole, isSecondary]);
 
   useEffect(() => {
-    if (isSecondary && activeTab === 'empresas') {
-      setActiveTab('dashboard');
+    if (!allowedTabsForRole.includes(activeTab)) {
+      setActiveTab(allowedTabsForRole[0] || 'meu-dia');
     }
-  }, [isSecondary, activeTab]);
+  }, [allowedTabsForRole, activeTab]);
+
+  useEffect(() => {
+    if (isBarberRole && loggedBarberId) {
+      setMeuDiaBarberId(loggedBarberId);
+    } else if (!meuDiaBarberId && state.barbers[0]?.id) {
+      setMeuDiaBarberId(state.barbers[0].id);
+    }
+  }, [isBarberRole, loggedBarberId, state.barbers, meuDiaBarberId]);
 
   useEffect(() => {
     if (accessProfile && accessProfile.role === 'principal') {
@@ -291,7 +430,7 @@ export function AdminPanel({
     }
   }, [accessProfile, companies]);
 
-  const visibleNavItems = NAV_ITEMS.filter((item) => !(item.id === 'empresas' && isSecondary));
+  const visibleNavItems = NAV_ITEMS.filter((item) => allowedTabsForRole.includes(item.id));
 
   const visibleCompanies = isMaster
     ? companies
@@ -389,15 +528,18 @@ export function AdminPanel({
     year: 'numeric',
   });
 
-  // Dashboard calculations
+  // Dashboard calculations (excluindo cancelados e faltas)
   const todayAppts = state.appointments
-    .filter((a) => a.date === todayStr && a.status !== 'Cancelado')
+    .filter((a) => a.date === todayStr && a.status !== 'Cancelado' && a.status !== 'Faltou')
     .sort((a, b) => a.time.localeCompare(b.time));
-  const todayRev = todayAppts.reduce((sum, a) => sum + Number(a.price), 0);
+  const todayRev = todayAppts.reduce((sum, a) => sum + getAppointmentRevenue(a), 0);
   const completedApptsList = state.appointments.filter((a) => a.status === 'Concluído');
   const completedAll = completedApptsList.length;
 
-  const totalAppointmentsRev = completedApptsList.reduce((s, a) => s + Number(a.price), 0);
+  const totalAppointmentsRev = completedApptsList.reduce(
+    (s, a) => s + getAppointmentRevenue(a),
+    0
+  );
   const totalManualIncomeAll = state.financialEntries
     .filter((f) => f.type === 'Entrada')
     .reduce((s, f) => s + Number(f.amount), 0);
@@ -412,7 +554,7 @@ export function AdminPanel({
     (f) => f.type === 'Entrada' && f.date.startsWith(activeDashboardMonth)
   );
   const monthRevenue =
-    monthCompletedAppts.reduce((s, a) => s + Number(a.price), 0) +
+    monthCompletedAppts.reduce((s, a) => s + getAppointmentRevenue(a), 0) +
     monthManualIncomes.reduce((s, f) => s + Number(f.amount), 0);
 
   // Filtered agenda appointments
@@ -431,25 +573,106 @@ export function AdminPanel({
     (c) => c.name.toLowerCase().includes(q) || c.phone.includes(q)
   );
 
-  // Finance calculations
-  const completedAppts = state.appointments.filter((a) => a.status === 'Concluído');
-  const apptsRevenue = completedAppts.reduce((s, a) => s + Number(a.price), 0);
-  const manualIncomeEntries = state.financialEntries.filter((f) => f.type === 'Entrada');
-  const manualOutflowEntries = state.financialEntries.filter((f) => f.type === 'Saída');
+  // Owner Finance calculations (respeita período, barbeiro, forma de pagamento e comissão congelada)
+  const barberMap = useMemo(
+    () => new Map(state.barbers.map((b) => [b.id, b])),
+    [state.barbers]
+  );
+
+  const normalizePayLabel = (p: string | undefined): string =>
+    p === 'Pix' ? 'PIX' : p === 'Cartão' ? 'Cartão Débito' : p || 'PIX';
+
+  const completedAppts = state.appointments.filter((a) => {
+    if (a.status !== 'Concluído') return false;
+    if (finStartDate && a.date < finStartDate) return false;
+    if (finEndDate && a.date > finEndDate) return false;
+    if (finBarberFilter !== 'all' && a.barberId !== finBarberFilter) return false;
+    if (finPaymentFilter !== 'all' && normalizePayLabel(a.payment) !== finPaymentFilter) {
+      return false;
+    }
+    return true;
+  });
+
+  const manualIncomeEntries = state.financialEntries.filter((f) => {
+    if (f.type !== 'Entrada') return false;
+    if (finBarberFilter !== 'all') return false;
+    if (finStartDate && f.date < finStartDate) return false;
+    if (finEndDate && f.date > finEndDate) return false;
+    if (finPaymentFilter !== 'all' && normalizePayLabel(f.payment) !== finPaymentFilter) {
+      return false;
+    }
+    return true;
+  });
+
+  const manualOutflowEntries = state.financialEntries.filter((f) => {
+    if (f.type !== 'Saída') return false;
+    if (finStartDate && f.date < finStartDate) return false;
+    if (finEndDate && f.date > finEndDate) return false;
+    return true;
+  });
+
+  const apptsRevenue = completedAppts.reduce((s, a) => s + getAppointmentRevenue(a), 0);
   const totalManualIncome = manualIncomeEntries.reduce((s, f) => s + Number(f.amount), 0);
   const totalManualOutflows = manualOutflowEntries.reduce((s, f) => s + Number(f.amount), 0);
   const totalRevenue = apptsRevenue + totalManualIncome;
+  const filteredTicketMedio = completedAppts.length > 0 ? apptsRevenue / completedAppts.length : 0;
 
-  const barberBreakdown = state.barbers.map((b) => {
-    const bAppts = completedAppts.filter((a) => a.barberId === b.id);
-    const bRev = bAppts.reduce((s, a) => s + Number(a.price), 0);
-    const bComm = bRev * (b.commission / 100);
-    return { barber: b, count: bAppts.length, rev: bRev, comm: bComm };
+  // Agrupamento histórico por profissional (inclui profissionais removidos com atendimentos concluídos)
+  const barberBreakdownMap = new Map<
+    string,
+    { id: string; name: string; defaultCommission: number; count: number; rev: number; comm: number }
+  >();
+  state.barbers.forEach((b) => {
+    if (finBarberFilter === 'all' || finBarberFilter === b.id) {
+      barberBreakdownMap.set(b.id, {
+        id: b.id,
+        name: b.name,
+        defaultCommission: b.commission,
+        count: 0,
+        rev: 0,
+        comm: 0,
+      });
+    }
   });
+  completedAppts.forEach((a) => {
+    const rev = getAppointmentRevenue(a);
+    const comm = getAppointmentCommission(a, barberMap);
+    const existingRow = barberBreakdownMap.get(a.barberId) || {
+      id: a.barberId,
+      name: a.barberName,
+      defaultCommission: a.commissionRate ?? 0,
+      count: 0,
+      rev: 0,
+      comm: 0,
+    };
+    existingRow.count += 1;
+    existingRow.rev += rev;
+    existingRow.comm += comm;
+    barberBreakdownMap.set(a.barberId, existingRow);
+  });
+  const barberBreakdown = Array.from(barberBreakdownMap.values()).map((row) => ({
+    barber: barberMap.get(row.id) || {
+      id: row.id,
+      name: row.name,
+      role: 'Histórico',
+      commission: row.defaultCommission,
+      active: false,
+    },
+    count: row.count,
+    rev: row.rev,
+    comm: row.comm,
+    net: row.rev - row.comm,
+  }));
   const totalCommission = barberBreakdown.reduce((s, item) => s + item.comm, 0);
 
   const pendingExpenses = state.expenses.filter((e) => e.status === 'Pendente');
-  const paidExpenses = state.expenses.filter((e) => e.status === 'Pago');
+  const paidExpenses = state.expenses.filter((e) => {
+    if (e.status !== 'Pago') return false;
+    const refDate = e.paidDate || e.dueDate;
+    if (finStartDate && refDate < finStartDate) return false;
+    if (finEndDate && refDate > finEndDate) return false;
+    return true;
+  });
   const totalPendingExpenses = pendingExpenses.reduce((s, e) => s + Number(e.amount), 0);
   const totalPaidExpenses =
     paidExpenses.reduce((s, e) => s + Number(e.amount), 0) + totalManualOutflows;
@@ -458,17 +681,46 @@ export function AdminPanel({
   const netProfit = totalRevenue - totalCommission - totalPaidExpenses;
 
   // Payment breakdown across completed appointments + manual income
-  const paymentTotals = completedAppts.reduce<Record<string, number>>((acc, a) => {
-    const key =
-      a.payment === 'Pix' ? 'PIX' : a.payment === 'Cartão' ? 'Cartão Débito' : a.payment || 'PIX';
-    acc[key] = (acc[key] || 0) + Number(a.price);
-    return acc;
-  }, {});
+  const paymentTotals = completedAppts.reduce<Record<string, { count: number; rev: number; comm: number }>>(
+    (acc, a) => {
+      const key = normalizePayLabel(a.payment);
+      const prev = acc[key] || { count: 0, rev: 0, comm: 0 };
+      prev.count += 1;
+      prev.rev += getAppointmentRevenue(a);
+      prev.comm += getAppointmentCommission(a, barberMap);
+      acc[key] = prev;
+      return acc;
+    },
+    {}
+  );
   manualIncomeEntries.forEach((f) => {
-    const key =
-      f.payment === 'Pix' ? 'PIX' : f.payment === 'Cartão' ? 'Cartão Débito' : f.payment || 'PIX';
-    paymentTotals[key] = (paymentTotals[key] || 0) + Number(f.amount);
+    const key = normalizePayLabel(f.payment);
+    const prev = paymentTotals[key] || { count: 0, rev: 0, comm: 0 };
+    prev.count += 1;
+    prev.rev += Number(f.amount);
+    paymentTotals[key] = prev;
   });
+
+  // Daily breakdown report
+  const dailyReportRows = (() => {
+    const map = new Map<string, { date: string; count: number; rev: number; comm: number }>();
+    completedAppts.forEach((a) => {
+      const cur = map.get(a.date) || { date: a.date, count: 0, rev: 0, comm: 0 };
+      cur.count += 1;
+      cur.rev += getAppointmentRevenue(a);
+      cur.comm += getAppointmentCommission(a, barberMap);
+      map.set(a.date, cur);
+    });
+    manualIncomeEntries.forEach((f) => {
+      const cur = map.get(f.date) || { date: f.date, count: 0, rev: 0, comm: 0 };
+      cur.count += 1;
+      cur.rev += Number(f.amount);
+      map.set(f.date, cur);
+    });
+    return Array.from(map.values())
+      .map((r) => ({ ...r, net: r.rev - r.comm }))
+      .sort((a, b) => b.date.localeCompare(a.date));
+  })();
 
   // Unified financial ledger (Lançamentos realizados)
   const accountNameById = state.bankAccounts.reduce<Record<string, string>>((acc, b) => {
@@ -565,7 +817,7 @@ export function AdminPanel({
         (a.bankAccountId ? accountNameById[a.bankAccountId] : '') ||
         a.bankAccountName ||
         'Conta não informada',
-      amount: Number(a.price),
+      amount: getAppointmentRevenue(a),
       sourceAppt: a,
     })),
   ].sort((a, b) => b.date.localeCompare(a.date));
@@ -611,19 +863,26 @@ export function AdminPanel({
     const statusColors: Record<AppointmentStatus, string> = {
       Aguardando: 'bg-amber-500/20 text-amber-300',
       Confirmado: 'bg-sky-500/15 text-sky-400',
-      'Em Atendimento': 'bg-amber-500/15 text-amber-400',
+      'Cliente Chegou': 'bg-indigo-500/20 text-indigo-300',
+      'Em Atendimento': 'bg-purple-500/20 text-purple-300',
       Concluído: 'bg-emerald-500/15 text-emerald-400',
+      Faltou: 'bg-orange-500/20 text-orange-300',
       Cancelado: 'bg-red-500/15 text-red-400',
     };
     const isUnconfirmed = a.status === 'Aguardando';
+    const isFinishedOrCancelled =
+      a.status === 'Concluído' || a.status === 'Cancelado' || a.status === 'Faltou';
     const cleanPhone = (a.clientPhone || '').replace(/\D/g, '');
+    const rev = getAppointmentRevenue(a);
     return (
       <div
         key={a.id}
         className={`p-4 rounded-xl flex flex-wrap items-center justify-between gap-3 border ${
           isUnconfirmed
             ? 'bg-amber-500/10 border-amber-400/60'
-            : 'bg-[#0B0C0E] border-white/10'
+            : a.status === 'Cliente Chegou'
+              ? 'bg-indigo-500/10 border-indigo-400/50'
+              : 'bg-[#0B0C0E] border-white/10'
         }`}
       >
         <div className="flex items-center gap-3.5">
@@ -644,9 +903,9 @@ export function AdminPanel({
                 {a.status === 'Aguardando' ? 'Não confirmado' : a.status}
               </span>
             </div>
-            <p className="text-xs text-gray-400 mt-0.5">
+            <p className="text-xs text-gray-400 mt-0.5 tabular-nums">
               {a.serviceName} • <span className="text-gray-300">{a.barberName}</span> •{' '}
-              <strong className="text-emerald-400">{formatBRL(a.price)}</strong>
+              <strong className="text-emerald-400">{formatBRL(rev)}</strong>
               {a.status === 'Concluído' && (
                 <span className="text-gray-400">
                   {' '}
@@ -657,7 +916,7 @@ export function AdminPanel({
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {isUnconfirmed && (
             <button
               type="button"
@@ -668,7 +927,27 @@ export function AdminPanel({
               <i className="fa-solid fa-check-double mr-1" /> Confirmar
             </button>
           )}
-          {a.status !== 'Concluído' && a.status !== 'Cancelado' && (
+          {(a.status === 'Aguardando' || a.status === 'Confirmado') && (
+            <button
+              type="button"
+              onClick={() => onUpdateApptStatus(a.id, 'Cliente Chegou')}
+              title="Registrar chegada do cliente"
+              className="px-2.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500 text-indigo-300 hover:text-white text-xs font-semibold transition cursor-pointer"
+            >
+              <i className="fa-solid fa-person-walking mr-1" /> Chegou
+            </button>
+          )}
+          {(a.status === 'Confirmado' || a.status === 'Cliente Chegou') && (
+            <button
+              type="button"
+              onClick={() => onUpdateApptStatus(a.id, 'Em Atendimento')}
+              title="Iniciar atendimento"
+              className="px-2.5 py-1.5 rounded-lg bg-purple-500/20 hover:bg-purple-500 text-purple-300 hover:text-white text-xs font-semibold transition cursor-pointer"
+            >
+              <i className="fa-solid fa-play mr-1" /> Iniciar
+            </button>
+          )}
+          {!isFinishedOrCancelled && (
             <>
               <button
                 type="button"
@@ -677,6 +956,25 @@ export function AdminPanel({
                 className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-400 hover:text-black text-xs font-semibold transition cursor-pointer"
               >
                 <i className="fa-solid fa-check" /> Concluir
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingAppointment(a);
+                  setShowNewBookingModal(true);
+                }}
+                title="Editar agendamento"
+                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition cursor-pointer"
+              >
+                <i className="fa-solid fa-pen" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateApptStatus(a.id, 'Faltou')}
+                title="Registrar falta"
+                className="px-2.5 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500 text-orange-300 hover:text-black text-xs font-semibold transition cursor-pointer"
+              >
+                Faltou
               </button>
               <button
                 type="button"
@@ -824,7 +1122,14 @@ export function AdminPanel({
               <h2 id="admin-shop-name" className="font-display font-bold text-sm text-white truncate">
                 {state.settings.name}
               </h2>
-              <span className="text-[11px] text-amber-400 font-medium">Painel de Gestão</span>
+              <span className="text-[11px] text-amber-400 font-medium truncate block">
+                {staffRole === 'proprietario'
+                  ? 'Proprietário'
+                  : staffRole === 'recepcionista'
+                    ? 'Recepção'
+                    : 'Barbeiro'}
+                {loggedUserName ? ` · ${loggedUserName}` : ''}
+              </span>
             </div>
           </div>
         </div>
@@ -832,13 +1137,16 @@ export function AdminPanel({
         <nav className="p-3 flex lg:flex-col gap-1 overflow-x-auto">
           {visibleNavItems.map((item) => {
             const isActive = activeTab === item.id;
+            const waPendingCount = (state.whatsappQueue || []).filter(
+              (m) => m.status === 'Pendente' || m.status === 'Falhou'
+            ).length;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
                 data-tab={item.id}
-                className={`admin-nav-btn flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-left whitespace-nowrap transition cursor-pointer ${
+                className={`admin-nav-btn flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-left whitespace-nowrap shrink-0 transition cursor-pointer ${
                   isActive
                     ? 'bg-amber-500/15 text-amber-400'
                     : 'text-gray-400 hover:text-white hover:bg-white/5'
@@ -862,6 +1170,11 @@ export function AdminPanel({
                 {item.id === 'financeiro' && pendingExpenses.length > 0 && (
                   <span className="ml-auto text-xs bg-red-500/20 text-red-400 px-2 py-0.5 rounded-full font-semibold">
                     {pendingExpenses.length}
+                  </span>
+                )}
+                {item.id === 'whatsapp' && waPendingCount > 0 && (
+                  <span className="ml-auto text-xs bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-full font-semibold">
+                    {waPendingCount}
                   </span>
                 )}
                 {item.id === 'empresas' && isMaster && visibleCompanies.length > 0 && (
@@ -937,13 +1250,14 @@ export function AdminPanel({
             <button
               type="button"
               onClick={() => {
+                setEditingAppointment(null);
                 setNewBookingDefaultBarberId(
                   agendaBarberFilter !== 'all' ? agendaBarberFilter : undefined
                 );
                 setNewBookingDefaultDate(agendaDateFilter || todayStr);
                 setShowNewBookingModal(true);
               }}
-              className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 shadow-md hover:brightness-110 transition cursor-pointer"
+              className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 shadow-md hover:brightness-110 transition cursor-pointer whitespace-nowrap shrink-0"
             >
               <i className="fa-solid fa-plus" /> Novo Encaixe
             </button>
@@ -1112,6 +1426,168 @@ export function AdminPanel({
             </div>
           )}
 
+          {/* ABA: MEU DIA OPERACIONAL */}
+          {activeTab === 'meu-dia' && (() => {
+            const activeBarberObj =
+              state.barbers.find((b) => b.id === meuDiaBarberId) || state.barbers[0];
+            const targetBarberId = activeBarberObj?.id || '';
+            const dayAppts = state.appointments
+              .filter((a) => a.barberId === targetBarberId && a.date === meuDiaDate)
+              .sort((a, b) => a.time.localeCompare(b.time));
+            const dayAbsences = state.absences.filter(
+              (abs) =>
+                (abs.barberId === 'all' || abs.barberId === targetBarberId) &&
+                meuDiaDate >= abs.startDate &&
+                meuDiaDate <= abs.endDate
+            );
+            const activeQueue = dayAppts.filter(
+              (a) =>
+                a.status === 'Aguardando' ||
+                a.status === 'Confirmado' ||
+                a.status === 'Cliente Chegou' ||
+                a.status === 'Em Atendimento'
+            );
+            const doneToday = dayAppts.filter((a) => a.status === 'Concluído');
+            const totalProduced = doneToday.reduce((s, a) => s + getAppointmentRevenue(a), 0);
+            const totalMyComm = doneToday.reduce(
+              (s, a) => s + getAppointmentCommission(a, barberMap),
+              0
+            );
+
+            return (
+              <div id="tab-meu-dia" className="admin-tab space-y-5 fade-in">
+                <div className="card-surface rounded-2xl p-4 flex flex-wrap items-end justify-between gap-4">
+                  <div className="flex flex-wrap items-end gap-3">
+                    <div>
+                      <label htmlFor="meudia-barber" className="block text-[11px] text-gray-400 mb-1">
+                        Profissional
+                      </label>
+                      <select
+                        id="meudia-barber"
+                        value={targetBarberId}
+                        disabled={isBarberRole && Boolean(loggedBarberId)}
+                        onChange={(e) => setMeuDiaBarberId(e.target.value)}
+                        className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2 text-sm text-white disabled:opacity-75"
+                      >
+                        {state.barbers.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="meudia-date" className="block text-[11px] text-gray-400 mb-1">
+                        Data de Atendimento
+                      </label>
+                      <input
+                        id="meudia-date"
+                        type="date"
+                        value={meuDiaDate}
+                        onChange={(e) => setMeuDiaDate(e.target.value || todayStr)}
+                        className="bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2 text-sm text-white"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMeuDiaDate(todayStr)}
+                      className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      Hoje
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingAppointment(null);
+                      setNewBookingDefaultBarberId(targetBarberId);
+                      setNewBookingDefaultDate(meuDiaDate);
+                      setShowNewBookingModal(true);
+                    }}
+                    className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer"
+                  >
+                    <i className="fa-solid fa-plus" /> Encaixe neste Dia
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="card-surface rounded-2xl p-4">
+                    <span className="text-[11px] uppercase text-gray-400 font-semibold">
+                      Fila Ativa
+                    </span>
+                    <p className="text-2xl font-bold text-amber-400 mt-1 tabular-nums">
+                      {activeQueue.length}
+                    </p>
+                  </div>
+                  <div className="card-surface rounded-2xl p-4">
+                    <span className="text-[11px] uppercase text-gray-400 font-semibold">
+                      Concluídos
+                    </span>
+                    <p className="text-2xl font-bold text-emerald-400 mt-1 tabular-nums">
+                      {doneToday.length}
+                    </p>
+                  </div>
+                  <div className="card-surface rounded-2xl p-4">
+                    <span className="text-[11px] uppercase text-gray-400 font-semibold">
+                      Produção Recebida
+                    </span>
+                    <p className="text-2xl font-bold text-white mt-1 tabular-nums">
+                      {formatBRL(totalProduced)}
+                    </p>
+                  </div>
+                  <div className="card-surface rounded-2xl p-4">
+                    <span className="text-[11px] uppercase text-gray-400 font-semibold">
+                      Minha Comissão
+                    </span>
+                    <p className="text-2xl font-bold text-emerald-400 mt-1 tabular-nums">
+                      {formatBRL(totalMyComm)}
+                    </p>
+                  </div>
+                </div>
+
+                {dayAbsences.length > 0 && (
+                  <div className="rounded-2xl p-4 bg-red-950/35 border border-red-500/40 space-y-1">
+                    <p className="text-xs font-bold text-red-300 uppercase">
+                      <i className="fa-solid fa-ban mr-1.5" /> Bloqueios / Ausências nesta data:
+                    </p>
+                    {dayAbsences.map((abs) => (
+                      <p key={abs.id} className="text-xs text-red-200">
+                        <strong>{abs.absenceType || 'Folga'}</strong> ·{' '}
+                        {abs.periodType === 'Dia Inteiro'
+                          ? 'Dia Inteiro'
+                          : `${abs.startTime} às ${abs.endTime}`}{' '}
+                        — {abs.reason}
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                <div className="card-surface rounded-2xl p-5 space-y-3">
+                  <h3 className="font-bold text-white flex items-center justify-between">
+                    <span>
+                      Atendimentos de {activeBarberObj?.name || 'Profissional'} em{' '}
+                      {meuDiaDate.split('-').reverse().join('/')}
+                    </span>
+                    <span className="text-xs text-gray-400 tabular-nums">
+                      {dayAppts.length} registro(s)
+                    </span>
+                  </h3>
+
+                  {dayAppts.length === 0 ? (
+                    <div className="py-10 text-center text-sm text-gray-400">
+                      Nenhum atendimento agendado para esta data.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {dayAppts.map((a) => renderAppointmentCard(a))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* ABA: AGENDA */}
           {activeTab === 'agenda' && (
             <div id="tab-agenda" className="admin-tab space-y-5 fade-in">
@@ -1160,8 +1636,10 @@ export function AdminPanel({
                       <option value="all">Todos</option>
                       <option value="Aguardando">Não Confirmado (Aguardando)</option>
                       <option value="Confirmado">Confirmado</option>
+                      <option value="Cliente Chegou">Cliente Chegou</option>
                       <option value="Em Atendimento">Em Atendimento</option>
                       <option value="Concluído">Concluído</option>
+                      <option value="Faltou">Faltou</option>
                       <option value="Cancelado">Cancelado</option>
                     </select>
                   </div>
@@ -1207,7 +1685,18 @@ export function AdminPanel({
                           : 'text-gray-400 hover:text-white'
                       }`}
                     >
-                      <i className="fa-solid fa-columns mr-1" /> Kanban
+                      <i className="fa-solid fa-columns mr-1" /> Diária
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAgendaViewMode('weekly')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                        agendaViewMode === 'weekly'
+                          ? 'gold-gradient text-black'
+                          : 'text-gray-400 hover:text-white'
+                      }`}
+                    >
+                      <i className="fa-solid fa-calendar-week mr-1" /> Semanal
                     </button>
                     <button
                       type="button"
@@ -1257,10 +1746,14 @@ export function AdminPanel({
                           (a) =>
                             a.status === 'Aguardando' ||
                             a.status === 'Confirmado' ||
+                            a.status === 'Cliente Chegou' ||
                             a.status === 'Em Atendimento'
                         );
                         const finishedAppts = barberAppts.filter(
-                          (a) => a.status === 'Concluído' || a.status === 'Cancelado'
+                          (a) =>
+                            a.status === 'Concluído' ||
+                            a.status === 'Cancelado' ||
+                            a.status === 'Faltou'
                         );
 
                         const relevantAbsences = state.absences.filter((abs) => {
@@ -1323,6 +1816,7 @@ export function AdminPanel({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  setEditingAppointment(null);
                                   setNewBookingDefaultBarberId(barber.id);
                                   setNewBookingDefaultDate(agendaDateFilter || todayStr);
                                   setShowNewBookingModal(true);
@@ -1398,6 +1892,7 @@ export function AdminPanel({
 
                                   const a = entry.appt;
                                   const isUnconfirmed = a.status === 'Aguardando';
+                                  const isArrived = a.status === 'Cliente Chegou';
                                   const isInProgress = a.status === 'Em Atendimento';
                                   const dateShort = a.date.split('-').reverse().slice(0, 2).join('/');
 
@@ -1407,9 +1902,11 @@ export function AdminPanel({
                                       className={`rounded-xl p-3.5 border transition space-y-2.5 ${
                                         isUnconfirmed
                                           ? 'bg-amber-500/15 border-amber-400/75'
-                                          : isInProgress
-                                            ? 'bg-sky-500/10 border-sky-400/50'
-                                            : 'bg-[#0B0C0E] border-white/12'
+                                          : isArrived
+                                            ? 'bg-violet-500/15 border-violet-400/60'
+                                            : isInProgress
+                                              ? 'bg-sky-500/10 border-sky-400/50'
+                                              : 'bg-[#0B0C0E] border-white/12'
                                       }`}
                                     >
                                       {/* Horário previsto de chegada + situação */}
@@ -1432,9 +1929,11 @@ export function AdminPanel({
                                           className={`text-[11px] font-semibold ${
                                             isUnconfirmed
                                               ? 'text-amber-300'
-                                              : isInProgress
-                                                ? 'text-sky-300'
-                                                : 'text-sky-400'
+                                              : isArrived
+                                                ? 'text-violet-300'
+                                                : isInProgress
+                                                  ? 'text-sky-300'
+                                                  : 'text-sky-400'
                                           }`}
                                         >
                                           {isUnconfirmed ? 'Não confirmado' : a.status}
@@ -1451,9 +1950,9 @@ export function AdminPanel({
                                         </p>
                                       </div>
 
-                                      {/* Ações rápidas */}
-                                      <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-white/10">
-                                        {isUnconfirmed ? (
+                                      {/* Ações rápidas operacionais */}
+                                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/10">
+                                        {isUnconfirmed && (
                                           <button
                                             type="button"
                                             onClick={() => onUpdateApptStatus(a.id, 'Confirmado')}
@@ -1461,26 +1960,62 @@ export function AdminPanel({
                                           >
                                             <i className="fa-solid fa-check-double mr-1" /> Confirmar
                                           </button>
-                                        ) : (
+                                        )}
+
+                                        {(a.status === 'Aguardando' || a.status === 'Confirmado') && (
                                           <button
                                             type="button"
-                                            onClick={() => setCompletingAppointment(a)}
-                                            className="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-400 hover:text-black text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                                            onClick={() => onUpdateApptStatus(a.id, 'Cliente Chegou')}
+                                            title="Confirmar chegada do cliente"
+                                            className="py-1.5 px-2.5 rounded-lg bg-violet-500/20 hover:bg-violet-500 text-violet-300 hover:text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                                           >
-                                            <i className="fa-solid fa-check mr-1" /> Concluir
+                                            <i className="fa-solid fa-person-walking mr-1" /> Chegou
                                           </button>
                                         )}
 
-                                        {isUnconfirmed && (
+                                        {(a.status === 'Confirmado' || a.status === 'Cliente Chegou') && (
                                           <button
                                             type="button"
-                                            onClick={() => setCompletingAppointment(a)}
-                                            title="Finalizar atendimento"
-                                            className="py-1.5 px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-400 hover:text-black text-xs font-semibold transition cursor-pointer"
+                                            onClick={() => onUpdateApptStatus(a.id, 'Em Atendimento')}
+                                            title="Iniciar atendimento"
+                                            className="py-1.5 px-2.5 rounded-lg bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                                           >
-                                            <i className="fa-solid fa-check" />
+                                            <i className="fa-solid fa-play mr-1" /> Iniciar
                                           </button>
                                         )}
+
+                                        <button
+                                          type="button"
+                                          onClick={() => setCompletingAppointment(a)}
+                                          title="Finalizar atendimento"
+                                          className={`${
+                                            isUnconfirmed ? 'py-1.5 px-2.5' : 'flex-1 py-1.5 px-2.5'
+                                          } rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-400 hover:text-black text-xs font-semibold transition cursor-pointer whitespace-nowrap`}
+                                        >
+                                          <i className="fa-solid fa-check" />
+                                          {!isUnconfirmed && ' Concluir'}
+                                        </button>
+
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingAppointment(a);
+                                            setShowNewBookingModal(true);
+                                          }}
+                                          title="Editar agendamento"
+                                          className="py-1.5 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition cursor-pointer"
+                                        >
+                                          <i className="fa-solid fa-pen" />
+                                        </button>
+
+                                        <button
+                                          type="button"
+                                          onClick={() => onUpdateApptStatus(a.id, 'Faltou')}
+                                          title="Registrar falta (no-show)"
+                                          className="py-1.5 px-2.5 rounded-lg bg-orange-500/15 hover:bg-orange-500 text-orange-300 hover:text-white text-xs font-semibold transition cursor-pointer"
+                                        >
+                                          <i className="fa-solid fa-user-slash" />
+                                        </button>
 
                                         <button
                                           type="button"
@@ -1554,6 +2089,167 @@ export function AdminPanel({
                           </div>
                         );
                       })}
+                    </div>
+                  );
+                })()
+              ) : agendaViewMode === 'weekly' ? (
+                (() => {
+                  const weekDates = buildWeekDates(weeklyAnchorDate);
+                  const weekStartBr = weekDates[0].split('-').reverse().slice(0, 2).join('/');
+                  const weekEndBr = weekDates[6].split('-').reverse().slice(0, 2).join('/');
+                  const weekdayShort = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+
+                  return (
+                    <div id="admin-agenda-weekly" className="space-y-4">
+                      <div className="card-surface rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setWeeklyAnchorDate(shiftDateStr(weeklyAnchorDate, -7))}
+                            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                          >
+                            <i className="fa-solid fa-chevron-left mr-1" /> Semana Anterior
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setWeeklyAnchorDate(todayStr)}
+                            className="px-3 py-1.5 rounded-lg bg-amber-500/20 text-amber-400 text-xs font-semibold cursor-pointer"
+                          >
+                            Semana Atual
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setWeeklyAnchorDate(shiftDateStr(weeklyAnchorDate, 7))}
+                            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                          >
+                            Próxima Semana <i className="fa-solid fa-chevron-right ml-1" />
+                          </button>
+                        </div>
+                        <span className="text-xs font-bold text-white tabular-nums">
+                          {weekStartBr} a {weekEndBr}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3">
+                        {weekDates.map((dStr) => {
+                          const [yy, mm, dd] = dStr.split('-').map(Number);
+                          const dow = new Date(yy, (mm || 1) - 1, dd || 1).getDay();
+                          const isTodayCell = dStr === todayStr;
+                          const dayItems = state.appointments
+                            .filter((a) => {
+                              if (a.date !== dStr) return false;
+                              if (agendaBarberFilter !== 'all' && a.barberId !== agendaBarberFilter) {
+                                return false;
+                              }
+                              if (agendaStatusFilter !== 'all' && a.status !== agendaStatusFilter) {
+                                return false;
+                              }
+                              return true;
+                            })
+                            .sort((a, b) => a.time.localeCompare(b.time));
+
+                          const dayAbsences = state.absences.filter((abs) => {
+                            if (dStr < abs.startDate || dStr > abs.endDate) return false;
+                            if (agendaBarberFilter !== 'all' && abs.barberId !== 'all') {
+                              return abs.barberId === agendaBarberFilter;
+                            }
+                            return true;
+                          });
+
+                          return (
+                            <div
+                              key={dStr}
+                              className={`card-surface rounded-2xl p-3 flex flex-col gap-2.5 min-h-[220px] ${
+                                isTodayCell ? 'border-amber-500/60' : ''
+                              }`}
+                            >
+                              <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                                <div>
+                                  <p
+                                    className={`text-xs font-bold ${
+                                      isTodayCell ? 'text-amber-400' : 'text-white'
+                                    }`}
+                                  >
+                                    {weekdayShort[dow]} · {String(dd).padStart(2, '0')}/
+                                    {String(mm).padStart(2, '0')}
+                                  </p>
+                                  <p className="text-[10px] text-gray-400 tabular-nums">
+                                    {dayItems.length} horário(s)
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingAppointment(null);
+                                    setNewBookingDefaultBarberId(
+                                      agendaBarberFilter !== 'all' ? agendaBarberFilter : undefined
+                                    );
+                                    setNewBookingDefaultDate(dStr);
+                                    setShowNewBookingModal(true);
+                                  }}
+                                  title="Novo agendamento neste dia"
+                                  className="w-7 h-7 rounded-lg bg-white/10 hover:bg-amber-500 text-white hover:text-black text-xs flex items-center justify-center transition cursor-pointer"
+                                >
+                                  <i className="fa-solid fa-plus" />
+                                </button>
+                              </div>
+
+                              {dayAbsences.map((abs) => (
+                                <div
+                                  key={`wk_abs_${abs.id}`}
+                                  className="px-2 py-1.5 rounded-lg bg-red-950/40 border border-red-500/40 text-[10px] text-red-300"
+                                >
+                                  <strong>{abs.absenceType || 'Folga'}:</strong>{' '}
+                                  {abs.barberId === 'all' ? 'Todos' : abs.barberName}
+                                </div>
+                              ))}
+
+                              <div className="space-y-1.5 flex-1">
+                                {dayItems.length === 0 ? (
+                                  <p className="text-[11px] text-gray-500 italic py-4 text-center">
+                                    Livre
+                                  </p>
+                                ) : (
+                                  dayItems.map((a) => (
+                                    <button
+                                      key={a.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingAppointment(a);
+                                        setShowNewBookingModal(true);
+                                      }}
+                                      className={`w-full text-left p-2 rounded-lg border text-[11px] transition cursor-pointer ${
+                                        a.status === 'Concluído'
+                                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                                          : a.status === 'Cancelado' || a.status === 'Faltou'
+                                            ? 'bg-red-500/10 border-red-500/20 text-gray-400 opacity-65'
+                                            : a.status === 'Cliente Chegou'
+                                              ? 'bg-indigo-500/15 border-indigo-400/50 text-white'
+                                              : 'bg-[#0B0C0E] border-white/10 text-gray-200 hover:border-amber-500/40'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1">
+                                        <span className="font-mono font-bold text-amber-400 tabular-nums">
+                                          {a.time}
+                                        </span>
+                                        <span className="text-[10px] text-gray-400 truncate">
+                                          {a.barberName.split(' ')[0]}
+                                        </span>
+                                      </div>
+                                      <p className="font-semibold text-white truncate">
+                                        {a.clientName}
+                                      </p>
+                                      <p className="text-[10px] text-gray-400 truncate">
+                                        {a.serviceName} · {a.status}
+                                      </p>
+                                    </button>
+                                  ))
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   );
                 })()
@@ -1637,10 +2333,10 @@ export function AdminPanel({
 
           {/* ABA: BARBEIROS / EQUIPE */}
           {activeTab === 'equipe' && (
-            <div id="tab-equipe" className="admin-tab space-y-5 fade-in">
+            <div id="tab-equipe" className="admin-tab space-y-6 fade-in">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-sm text-gray-400">
-                  Cadastre, edite, defina comissões ou remova profissionais da equipe.
+                  Cadastre profissionais, configure jornadas/intervalos individuais e gerencie acessos da equipe.
                 </p>
                 <button
                   type="button"
@@ -1657,58 +2353,187 @@ export function AdminPanel({
                 id="admin-barbers-grid"
                 className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
               >
-                {state.barbers.map((b) => (
-                  <div
-                    key={b.id}
-                    className="card-surface rounded-2xl p-5 flex flex-col justify-between gap-4"
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <div className="w-12 h-12 rounded-xl gold-gradient text-black font-bold text-lg flex items-center justify-center shrink-0">
-                        {b.name.charAt(0).toUpperCase()}
+                {state.barbers.map((b) => {
+                  const effectiveHours = getEffectiveBarberHours(b, state.settings.hours);
+                  const openDaysCount = effectiveHours.filter((d) => d.open).length;
+                  return (
+                    <div
+                      key={b.id}
+                      className="card-surface rounded-2xl p-5 flex flex-col justify-between gap-4"
+                    >
+                      <div className="flex items-start gap-3.5">
+                        <div className="w-12 h-12 rounded-xl gold-gradient text-black font-bold text-lg flex items-center justify-center shrink-0">
+                          {b.name.charAt(0).toUpperCase()}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <h4 className="font-bold text-white truncate">{b.name}</h4>
+                          <p className="text-xs text-gray-400 truncate">{b.role}</p>
+                          <p className="text-xs text-amber-400 font-semibold mt-1 tabular-nums">
+                            Comissão: {b.commission}% · {openDaysCount} dia(s)/semana
+                          </p>
+                          {(b.phone || b.email) && (
+                            <p className="text-[11px] text-gray-400 truncate mt-0.5">
+                              {[b.phone, b.email].filter(Boolean).join(' · ')}
+                            </p>
+                          )}
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <h4 className="font-bold text-white truncate">{b.name}</h4>
-                        <p className="text-xs text-gray-400 truncate">{b.role}</p>
-                        <p className="text-xs text-amber-400 font-semibold mt-1">
-                          Comissão: {b.commission}%
-                        </p>
-                      </div>
-                    </div>
 
-                    <div className="flex items-center justify-between gap-2 pt-3 border-t border-white/10">
-                      <button
-                        type="button"
-                        onClick={() => onToggleBarberActive(b.id)}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                          b.active
-                            ? 'bg-emerald-500/15 text-emerald-400'
-                            : 'bg-white/10 text-gray-400'
-                        }`}
-                      >
-                        {b.active ? 'Ativo' : 'Em Folga'}
-                      </button>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-white/10">
                         <button
                           type="button"
-                          onClick={() => {
-                            setEditingBarber(b);
-                            setBarberModalOpen(true);
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                          onClick={() => onToggleBarberActive(b.id)}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                            b.active
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-white/10 text-gray-400'
+                          }`}
                         >
-                          <i className="fa-solid fa-pen" /> Editar
+                          {b.active ? 'Ativo' : 'Em Folga'}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setBarberToDelete(b)}
-                          className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
-                        >
-                          <i className="fa-solid fa-trash" /> Excluir
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setScheduleBarber(b)}
+                            className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-400 hover:text-black text-xs font-semibold transition cursor-pointer"
+                          >
+                            <i className="fa-solid fa-clock mr-1" /> Jornada
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingBarber(b);
+                              setBarberModalOpen(true);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                          >
+                            <i className="fa-solid fa-pen" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setBarberToDelete(b)}
+                            className="px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
+                          >
+                            <i className="fa-solid fa-trash" />
+                          </button>
+                        </div>
                       </div>
                     </div>
+                  );
+                })}
+              </div>
+
+              {/* Gerenciamento de Usuários e Senhas da Equipe */}
+              <div className="card-surface rounded-2xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+                  <div>
+                    <h3 className="font-bold text-white flex items-center gap-2">
+                      <i className="fa-solid fa-user-shield text-amber-400" /> Acessos &amp; Contas
+                      da Equipe
+                    </h3>
+                    <p className="text-xs text-gray-400 mt-0.5">
+                      Crie acessos de Proprietário, Recepcionista ou Barbeiro, redefina senhas e ative/desative contas.
+                    </p>
                   </div>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingStaffUser(null);
+                      setStaffModalOpen(true);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-white/10 hover:bg-amber-500 text-white hover:text-black text-xs font-bold flex items-center gap-2 transition cursor-pointer"
+                  >
+                    <i className="fa-solid fa-plus" /> Novo Usuário da Equipe
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {(state.staffUsers || []).length === 0 ? (
+                    <p className="text-xs text-gray-400 py-4 text-center">
+                      Nenhum usuário cadastrado para login por perfil.
+                    </p>
+                  ) : (
+                    (state.staffUsers || []).map((u) => {
+                      const linkedBarber = u.barberId
+                        ? state.barbers.find((b) => b.id === u.barberId)
+                        : undefined;
+                      const roleLabel =
+                        u.role === 'proprietario'
+                          ? 'Proprietário'
+                          : u.role === 'recepcionista'
+                            ? 'Recepcionista'
+                            : 'Barbeiro';
+
+                      return (
+                        <div
+                          key={u.id}
+                          className="p-3.5 rounded-xl bg-[#0B0C0E] border border-white/10 flex flex-wrap items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-sm text-white">{u.name}</span>
+                              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300">
+                                {roleLabel}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                  u.active
+                                    ? 'bg-emerald-500/15 text-emerald-400'
+                                    : 'bg-red-500/15 text-red-400'
+                                }`}
+                              >
+                                {u.active ? 'Ativo' : 'Desativado'}
+                              </span>
+                            </div>
+                            <p className="text-xs text-gray-400 mt-0.5">
+                              Login: <strong className="text-gray-200">{u.username}</strong>
+                              {linkedBarber ? ` · Vinculado a: ${linkedBarber.name}` : ''}
+                              {u.email ? ` · ${u.email}` : ''}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onToggleStaffUserActive(u.id)}
+                              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                                u.active
+                                  ? 'bg-red-500/15 hover:bg-red-500 text-red-300 hover:text-white'
+                                  : 'bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-black'
+                              }`}
+                            >
+                              {u.active ? 'Desativar' : 'Ativar'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setResetPasswordUser(u)}
+                              className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-black text-xs font-semibold transition cursor-pointer"
+                            >
+                              <i className="fa-solid fa-key mr-1" /> Redefinir Senha
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingStaffUser(u);
+                                setStaffModalOpen(true);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                            >
+                              <i className="fa-solid fa-pen" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteStaffUser(u.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
+                            >
+                              <i className="fa-solid fa-trash" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -1815,6 +2640,9 @@ export function AdminPanel({
                               <h4 className="font-bold text-white text-sm sm:text-base">
                                 {resolvedBarberName}
                               </h4>
+                              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white/10 text-gray-200">
+                                {abs.absenceType || 'Folga'}
+                              </span>
                               <span
                                 className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
                                   isPast
@@ -1869,21 +2697,33 @@ export function AdminPanel({
           {/* ABA: CLIENTES */}
           {activeTab === 'clientes' && (
             <div id="tab-clientes" className="admin-tab space-y-5 fade-in">
-              <div className="card-surface rounded-2xl p-4">
-                <label htmlFor="client-search-input" className="block text-[11px] text-gray-400 mb-1">
-                  Buscar Cliente (Nome ou WhatsApp)
-                </label>
-                <div className="relative flex-1 min-w-[240px]">
-                  <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-sm" />
-                  <input
-                    type="text"
-                    id="client-search-input"
-                    value={clientSearch}
-                    onChange={(e) => setClientSearch(e.target.value)}
-                    placeholder="Buscar cliente por nome ou WhatsApp..."
-                    className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                  />
+              <div className="card-surface rounded-2xl p-4 flex flex-wrap items-end justify-between gap-3">
+                <div className="flex-1 min-w-[240px]">
+                  <label htmlFor="client-search-input" className="block text-[11px] text-gray-400 mb-1">
+                    Buscar Cliente (Nome ou WhatsApp)
+                  </label>
+                  <div className="relative">
+                    <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-sm" />
+                    <input
+                      type="text"
+                      id="client-search-input"
+                      value={clientSearch}
+                      onChange={(e) => setClientSearch(e.target.value)}
+                      placeholder="Buscar cliente por nome ou WhatsApp..."
+                      className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingClient(null);
+                    setClientModalOpen(true);
+                  }}
+                  className="px-4 py-2.5 rounded-xl gold-gradient text-black font-bold text-sm flex items-center gap-2 cursor-pointer"
+                >
+                  <i className="fa-solid fa-user-plus" /> Novo Cliente
+                </button>
               </div>
 
               <div className="card-surface rounded-2xl overflow-hidden">
@@ -1893,6 +2733,7 @@ export function AdminPanel({
                       <tr className="border-b border-white/10 text-xs uppercase text-gray-400 bg-white/[0.02]">
                         <th className="py-3.5 px-4">Cliente</th>
                         <th className="py-3.5 px-4">WhatsApp</th>
+                        <th className="py-3.5 px-4">Consentimento</th>
                         <th className="py-3.5 px-4">Visitas</th>
                         <th className="py-3.5 px-4">Última Visita</th>
                         <th className="py-3.5 px-4 text-right">Ações</th>
@@ -1901,26 +2742,54 @@ export function AdminPanel({
                     <tbody id="admin-clients-tbody" className="divide-y divide-white/5 text-sm">
                       {filteredClients.length === 0 ? (
                         <tr>
-                          <td colSpan={5} className="py-8 text-center text-gray-400">
+                          <td colSpan={6} className="py-8 text-center text-gray-400">
                             Nenhum cliente encontrado.
                           </td>
                         </tr>
                       ) : (
                         filteredClients.map((c) => {
                           const cleanWa = c.phone.replace(/\D/g, '');
+                          const hasConsent = c.whatsappConsent !== false;
                           return (
                             <tr key={c.id} className="hover:bg-white/[0.02] transition">
-                              <td className="py-3.5 px-4 font-semibold text-white">{c.name}</td>
-                              <td className="py-3.5 px-4 text-gray-300">{c.phone}</td>
                               <td className="py-3.5 px-4">
-                                <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 text-xs font-bold">
+                                <span className="font-semibold text-white block">{c.name}</span>
+                                {c.notes && (
+                                  <span className="text-[11px] text-gray-400">{c.notes}</span>
+                                )}
+                              </td>
+                              <td className="py-3.5 px-4 text-gray-300 tabular-nums">{c.phone}</td>
+                              <td className="py-3.5 px-4">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                    hasConsent
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : 'bg-red-500/15 text-red-300'
+                                  }`}
+                                >
+                                  {hasConsent ? 'Autorizado' : 'Sem consentimento'}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-4">
+                                <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 text-xs font-bold tabular-nums">
                                   {c.visits}x
                                 </span>
                               </td>
-                              <td className="py-3.5 px-4 text-gray-400 text-xs">
+                              <td className="py-3.5 px-4 text-gray-400 text-xs tabular-nums">
                                 {c.lastVisit ? c.lastVisit.split('-').reverse().join('/') : '-'}
                               </td>
                               <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingClient(c);
+                                    setClientModalOpen(true);
+                                  }}
+                                  title="Editar cliente"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition cursor-pointer"
+                                >
+                                  <i className="fa-solid fa-pen" /> Editar
+                                </button>
                                 <a
                                   href={`https://wa.me/55${cleanWa}`}
                                   target="_blank"
@@ -1948,63 +2817,161 @@ export function AdminPanel({
             </div>
           )}
 
-          {/* ABA: FINANCEIRO */}
-          {activeTab === 'financeiro' && (
+          {/* ABA: FINANCEIRO (EXCLUSIVO DO PROPRIETÁRIO) */}
+          {activeTab === 'financeiro' && isOwnerRole && (
             <div id="tab-financeiro" className="admin-tab space-y-6 fade-in">
+              {/* Filtros Globais do Painel Financeiro */}
+              <div className="card-surface rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+                <div>
+                  <label htmlFor="fin-start-date" className="block text-[11px] text-gray-400 mb-1">
+                    Período Início
+                  </label>
+                  <input
+                    id="fin-start-date"
+                    type="date"
+                    value={finStartDate}
+                    onChange={(e) => setFinStartDate(e.target.value)}
+                    className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="fin-end-date" className="block text-[11px] text-gray-400 mb-1">
+                    Período Fim
+                  </label>
+                  <input
+                    id="fin-end-date"
+                    type="date"
+                    value={finEndDate}
+                    onChange={(e) => setFinEndDate(e.target.value)}
+                    className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="fin-barber-filter" className="block text-[11px] text-gray-400 mb-1">
+                    Barbeiro
+                  </label>
+                  <select
+                    id="fin-barber-filter"
+                    value={finBarberFilter}
+                    onChange={(e) => setFinBarberFilter(e.target.value)}
+                    className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
+                  >
+                    <option value="all">Todos os Barbeiros</option>
+                    {state.barbers.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="fin-payment-filter" className="block text-[11px] text-gray-400 mb-1">
+                    Forma de Pagamento
+                  </label>
+                  <select
+                    id="fin-payment-filter"
+                    value={finPaymentFilter}
+                    onChange={(e) => setFinPaymentFilter(e.target.value)}
+                    className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3 py-2 text-xs sm:text-sm text-white"
+                  >
+                    <option value="all">Todas as Formas</option>
+                    <option value="PIX">PIX</option>
+                    <option value="Cartão Débito">Cartão Débito</option>
+                    <option value="Cartão Crédito">Cartão Crédito</option>
+                    <option value="Dinheiro">Dinheiro</option>
+                  </select>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFinStartDate(`${currentMonthStr}-01`);
+                      setFinEndDate(todayStr);
+                    }}
+                    className="flex-1 py-2 px-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-black text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    Mês Atual
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFinStartDate('');
+                      setFinEndDate('');
+                      setFinBarberFilter('all');
+                      setFinPaymentFilter('all');
+                    }}
+                    className="py-2 px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
+                  >
+                    Limpar
+                  </button>
+                </div>
+              </div>
+
               {/* KPIs Financeiros */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
                 <div className="card-surface rounded-2xl p-5">
                   <div className="flex items-center justify-between text-xs uppercase text-gray-400 font-semibold">
-                    <span>Faturamento Concluído</span>
+                    <span>Faturamento</span>
                     <i className="fa-solid fa-arrow-trend-up text-emerald-400" />
                   </div>
-                  <p id="fin-total-revenue" className="text-2xl sm:text-3xl font-bold text-emerald-400 mt-2">
+                  <p id="fin-total-revenue" className="text-2xl font-bold text-emerald-400 mt-2 tabular-nums">
                     {formatBRL(totalRevenue)}
                   </p>
-                  <p className="text-xs text-gray-400 mt-1">
+                  <p className="text-xs text-gray-400 mt-1 tabular-nums">
                     {completedAppts.length} atendimento(s)
-                    {manualIncomeEntries.length > 0
-                      ? ` · ${manualIncomeEntries.length} lançamento(s)`
-                      : ''}
                   </p>
                 </div>
 
                 <div className="card-surface rounded-2xl p-5">
                   <div className="flex items-center justify-between text-xs uppercase text-gray-400 font-semibold">
-                    <span>Despesas &amp; Saídas</span>
-                    <i className="fa-solid fa-file-invoice-dollar text-red-400" />
+                    <span>Ticket Médio</span>
+                    <i className="fa-solid fa-receipt text-sky-400" />
                   </div>
-                  <p className="text-2xl sm:text-3xl font-bold text-red-400 mt-2 tabular-nums">
-                    {formatBRL(totalPaidExpenses)}
+                  <p className="text-2xl font-bold text-white mt-2 tabular-nums">
+                    {formatBRL(filteredTicketMedio)}
                   </p>
-                  <p className="text-xs text-amber-400 mt-1">
-                    A pagar: {formatBRL(totalPendingExpenses)} ({pendingExpenses.length})
-                  </p>
+                  <p className="text-xs text-gray-400 mt-1">Por atendimento no filtro</p>
                 </div>
 
                 <div className="card-surface rounded-2xl p-5">
                   <div className="flex items-center justify-between text-xs uppercase text-gray-400 font-semibold">
-                    <span>Comissões da Equipe</span>
+                    <span>Comissões</span>
                     <i className="fa-solid fa-percent text-amber-400" />
                   </div>
-                  <p id="fin-total-commission" className="text-2xl sm:text-3xl font-bold text-amber-400 mt-2 tabular-nums">
+                  <p id="fin-total-commission" className="text-2xl font-bold text-amber-400 mt-2 tabular-nums">
                     {formatBRL(totalCommission)}
                   </p>
-                  <p className="text-xs text-gray-400 mt-1">
-                    Lucro líquido: <strong className="text-white tabular-nums">{formatBRL(netProfit)}</strong>
+                  <p className="text-xs text-gray-400 mt-1">Valores históricos congelados</p>
+                </div>
+
+                <div className="card-surface rounded-2xl p-5">
+                  <div className="flex items-center justify-between text-xs uppercase text-gray-400 font-semibold">
+                    <span>Despesas Pagas</span>
+                    <i className="fa-solid fa-file-invoice-dollar text-red-400" />
+                  </div>
+                  <p className="text-2xl font-bold text-red-400 mt-2 tabular-nums">
+                    {formatBRL(totalPaidExpenses)}
+                  </p>
+                  <p className="text-xs text-amber-400 mt-1 tabular-nums">
+                    A pagar: {formatBRL(totalPendingExpenses)}
                   </p>
                 </div>
 
                 <div className="card-surface rounded-2xl p-5">
                   <div className="flex items-center justify-between text-xs uppercase text-gray-400 font-semibold">
-                    <span>Saldo Total em Contas</span>
-                    <i className="fa-solid fa-building-columns text-sky-400" />
+                    <span>Valor Líquido</span>
+                    <i className="fa-solid fa-building-columns text-emerald-400" />
                   </div>
-                  <p id="fin-net-profit" className="text-2xl sm:text-3xl font-bold text-white mt-2 tabular-nums">
-                    {formatBRL(totalBankBalance)}
+                  <p
+                    id="fin-net-profit"
+                    className={`text-2xl font-bold mt-2 tabular-nums ${
+                      netProfit >= 0 ? 'text-emerald-400' : 'text-red-400'
+                    }`}
+                  >
+                    {formatBRL(netProfit)}
                   </p>
-                  <p className="text-xs text-gray-400 mt-1">
-                    {state.bankAccounts.length} conta(s) cadastrada(s)
+                  <p className="text-xs text-gray-400 mt-1 tabular-nums">
+                    Caixa/Bancos: {formatBRL(totalBankBalance)}
                   </p>
                 </div>
               </div>
@@ -2022,6 +2989,17 @@ export function AdminPanel({
                     }`}
                   >
                     <i className="fa-solid fa-chart-pie" /> Resumo &amp; Comissões
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFinanceSubTab('relatorios')}
+                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 ${
+                      financeSubTab === 'relatorios'
+                        ? 'gold-gradient text-black'
+                        : 'bg-[#13151A] text-gray-300 hover:text-white border border-white/10'
+                    }`}
+                  >
+                    <i className="fa-solid fa-file-csv" /> Relatórios &amp; CSV
                   </button>
                   <button
                     type="button"
@@ -2190,8 +3168,8 @@ export function AdminPanel({
                               className="flex items-center justify-between p-3.5 rounded-xl bg-[#0B0C0E] border border-white/5"
                             >
                               <span className="text-sm font-medium text-gray-200">{method}</span>
-                              <span className="font-bold text-white text-sm">
-                                {formatBRL(paymentTotals[method] || 0)}
+                              <span className="font-bold text-white text-sm tabular-nums">
+                                {formatBRL(paymentTotals[method]?.rev || 0)}
                               </span>
                             </div>
                           )
@@ -2214,9 +3192,8 @@ export function AdminPanel({
                           >
                             <div>
                               <p className="font-bold text-white text-sm">{item.barber.name}</p>
-                              <p className="text-xs text-gray-400">
-                                {item.count} atendimento(s) • Produção: {formatBRL(item.rev)} (
-                                {item.barber.commission}%)
+                              <p className="text-xs text-gray-400 tabular-nums">
+                                {item.count} atendimento(s) • Produção: {formatBRL(item.rev)}
                               </p>
                             </div>
                             <span className="font-bold text-amber-400 text-sm tabular-nums">
@@ -2227,6 +3204,198 @@ export function AdminPanel({
                       ) : (
                         <p className="text-xs text-gray-400">Nenhum dado disponível.</p>
                       )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* SUB-ABA: RELATÓRIOS & EXPORTAÇÃO CSV */}
+              {financeSubTab === 'relatorios' && (
+                <div className="space-y-6 fade-in">
+                  {/* Por Dia */}
+                  <div className="card-surface rounded-2xl p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <h3 className="font-bold text-white">Relatório por Dia</h3>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadCsvFile(
+                            `relatorio_por_dia_${todayStr}.csv`,
+                            ['Data', 'Atendimentos/Entradas', 'Faturamento (R$)', 'Comissões (R$)', 'Valor Líquido (R$)'],
+                            dailyReportRows.map((r) => [
+                              r.date.split('-').reverse().join('/'),
+                              r.count,
+                              r.rev.toFixed(2),
+                              r.comm.toFixed(2),
+                              r.net.toFixed(2),
+                            ])
+                          )
+                        }
+                        className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-black text-xs font-bold flex items-center gap-2 transition cursor-pointer"
+                      >
+                        <i className="fa-solid fa-download" /> Exportar CSV (Por Dia)
+                      </button>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                        <thead>
+                          <tr className="border-b border-white/10 text-gray-400 uppercase text-[11px]">
+                            <th className="py-2.5 px-3">Data</th>
+                            <th className="py-2.5 px-3">Qtd</th>
+                            <th className="py-2.5 px-3">Faturamento</th>
+                            <th className="py-2.5 px-3">Comissões</th>
+                            <th className="py-2.5 px-3 text-right">Líquido</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/5 tabular-nums">
+                          {dailyReportRows.length === 0 ? (
+                            <tr>
+                              <td colSpan={5} className="py-5 text-center text-gray-400">
+                                Nenhum lançamento no filtro selecionado.
+                              </td>
+                            </tr>
+                          ) : (
+                            dailyReportRows.map((r) => (
+                              <tr key={r.date}>
+                                <td className="py-2.5 px-3 font-semibold text-white">
+                                  {r.date.split('-').reverse().join('/')}
+                                </td>
+                                <td className="py-2.5 px-3 text-gray-300">{r.count}</td>
+                                <td className="py-2.5 px-3 text-emerald-400 font-semibold">
+                                  {formatBRL(r.rev)}
+                                </td>
+                                <td className="py-2.5 px-3 text-amber-400">{formatBRL(r.comm)}</td>
+                                <td className="py-2.5 px-3 text-right font-bold text-white">
+                                  {formatBRL(r.net)}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Por Meio de Pagamento */}
+                  <div className="card-surface rounded-2xl p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <h3 className="font-bold text-white">Relatório por Meio de Pagamento</h3>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const methods = ['PIX', 'Cartão Débito', 'Cartão Crédito', 'Dinheiro'];
+                          downloadCsvFile(
+                            `relatorio_por_pagamento_${todayStr}.csv`,
+                            ['Meio de Pagamento', 'Qtd', 'Faturamento (R$)', 'Comissões (R$)', 'Valor Líquido (R$)'],
+                            methods.map((m) => {
+                              const row = paymentTotals[m] || { count: 0, rev: 0, comm: 0 };
+                              return [
+                                m,
+                                row.count,
+                                row.rev.toFixed(2),
+                                row.comm.toFixed(2),
+                                (row.rev - row.comm).toFixed(2),
+                              ];
+                            })
+                          );
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-black text-xs font-bold flex items-center gap-2 transition cursor-pointer"
+                      >
+                        <i className="fa-solid fa-download" /> Exportar CSV (Pagamento)
+                      </button>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                        <thead>
+                          <tr className="border-b border-white/10 text-gray-400 uppercase text-[11px]">
+                            <th className="py-2.5 px-3">Forma de Pagamento</th>
+                            <th className="py-2.5 px-3">Qtd</th>
+                            <th className="py-2.5 px-3">Faturamento</th>
+                            <th className="py-2.5 px-3">Comissões</th>
+                            <th className="py-2.5 px-3 text-right">Líquido</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/5 tabular-nums">
+                          {(['PIX', 'Cartão Débito', 'Cartão Crédito', 'Dinheiro'] as const).map(
+                            (m) => {
+                              const row = paymentTotals[m] || { count: 0, rev: 0, comm: 0 };
+                              return (
+                                <tr key={m}>
+                                  <td className="py-2.5 px-3 font-semibold text-white">{m}</td>
+                                  <td className="py-2.5 px-3 text-gray-300">{row.count}</td>
+                                  <td className="py-2.5 px-3 text-emerald-400 font-semibold">
+                                    {formatBRL(row.rev)}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-amber-400">
+                                    {formatBRL(row.comm)}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-bold text-white">
+                                    {formatBRL(row.rev - row.comm)}
+                                  </td>
+                                </tr>
+                              );
+                            }
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Por Profissional */}
+                  <div className="card-surface rounded-2xl p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <h3 className="font-bold text-white">Relatório por Profissional</h3>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadCsvFile(
+                            `relatorio_por_profissional_${todayStr}.csv`,
+                            ['Profissional', 'Atendimentos', 'Produção (R$)', 'Comissão (R$)', 'Líquido Casa (R$)'],
+                            barberBreakdown.map((b) => [
+                              b.barber.name,
+                              b.count,
+                              b.rev.toFixed(2),
+                              b.comm.toFixed(2),
+                              b.net.toFixed(2),
+                            ])
+                          )
+                        }
+                        className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-black text-xs font-bold flex items-center gap-2 transition cursor-pointer"
+                      >
+                        <i className="fa-solid fa-download" /> Exportar CSV (Profissionais)
+                      </button>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                        <thead>
+                          <tr className="border-b border-white/10 text-gray-400 uppercase text-[11px]">
+                            <th className="py-2.5 px-3">Profissional</th>
+                            <th className="py-2.5 px-3">Atendimentos</th>
+                            <th className="py-2.5 px-3">Produção</th>
+                            <th className="py-2.5 px-3">Comissão</th>
+                            <th className="py-2.5 px-3 text-right">Líquido Casa</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/5 tabular-nums">
+                          {barberBreakdown.map((item) => (
+                            <tr key={item.barber.id}>
+                              <td className="py-2.5 px-3 font-semibold text-white">
+                                {item.barber.name}
+                              </td>
+                              <td className="py-2.5 px-3 text-gray-300">{item.count}</td>
+                              <td className="py-2.5 px-3 text-emerald-400 font-semibold">
+                                {formatBRL(item.rev)}
+                              </td>
+                              <td className="py-2.5 px-3 text-amber-400">
+                                {formatBRL(item.comm)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-bold text-white">
+                                {formatBRL(item.net)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   </div>
                 </div>
@@ -2859,8 +4028,250 @@ export function AdminPanel({
             </div>
           )}
 
+          {/* ABA: WHATSAPP & FILA AUTOMÁTICA */}
+          {activeTab === 'whatsapp' && (() => {
+            const ws = state.whatsappSettings || {
+              simulationMode: true,
+              autoProcess: false,
+              reminderHoursBefore: 2,
+            };
+            const queue = state.whatsappQueue || [];
+            const logs = state.whatsappLogs || [];
+            const pendingCount = queue.filter((m) => m.status === 'Pendente').length;
+            const failedCount = queue.filter((m) => m.status === 'Falhou').length;
+
+            return (
+              <div id="tab-whatsapp" className="admin-tab space-y-6 fade-in">
+                <div className="card-surface rounded-2xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
+                    <div>
+                      <h3 className="font-bold text-white text-base flex items-center gap-2">
+                        <i className="fa-brands fa-whatsapp text-emerald-400" /> Fila de Confirmações e Lembretes
+                      </h3>
+                      <p className="text-xs text-gray-400 mt-0.5">
+                        Mensagens só são enviadas para clientes com consentimento registrado. Teste no Modo Simulação ou habilite o processamento automático.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[#0B0C0E] border border-white/10 text-xs text-white cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={ws.simulationMode}
+                          onChange={(e) =>
+                            onUpdateWhatsAppSettings({ simulationMode: e.target.checked })
+                          }
+                          className="accent-amber-500 rounded"
+                        />
+                        <span>Modo de Simulação</span>
+                      </label>
+                      <label className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[#0B0C0E] border border-white/10 text-xs text-white cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={ws.autoProcess}
+                          onChange={(e) =>
+                            onUpdateWhatsAppSettings({ autoProcess: e.target.checked })
+                          }
+                          className="accent-emerald-500 rounded"
+                        />
+                        <span>Processamento Automático (20s)</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                      <span className="px-3 py-1 rounded-full bg-amber-500/15 text-amber-300 font-semibold">
+                        Pendentes: {pendingCount}
+                      </span>
+                      <span className="px-3 py-1 rounded-full bg-red-500/15 text-red-300 font-semibold">
+                        Falhas: {failedCount}
+                      </span>
+                      <span className="px-3 py-1 rounded-full bg-white/10 text-gray-300 font-semibold">
+                        Histórico: {logs.length} registro(s)
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={onEnqueueReminders}
+                        className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <i className="fa-regular fa-bell mr-1.5 text-amber-400" /> Gerar Lembretes
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onRetryFailedWhatsApp}
+                        disabled={failedCount === 0}
+                        className="px-3.5 py-2 rounded-xl bg-red-500/15 hover:bg-red-500 text-red-300 hover:text-white disabled:opacity-40 text-xs font-bold transition cursor-pointer"
+                      >
+                        <i className="fa-solid fa-rotate-right mr-1.5" /> Repetir Falhas ({failedCount})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onProcessWhatsAppQueue()}
+                        className="px-4 py-2 rounded-xl gold-gradient text-black text-xs font-bold cursor-pointer"
+                      >
+                        <i className="fa-solid fa-paper-plane mr-1.5" /> Processar Fila ({pendingCount})
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Fila de Envios */}
+                <div className="card-surface rounded-2xl overflow-hidden">
+                  <div className="p-4 border-b border-white/10">
+                    <h4 className="font-bold text-white text-sm">Fila de Mensagens ({queue.length})</h4>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-white/10 text-gray-400 uppercase bg-white/[0.02]">
+                          <th className="py-3 px-4">Cliente</th>
+                          <th className="py-3 px-4">Tipo</th>
+                          <th className="py-3 px-4">Atendimento</th>
+                          <th className="py-3 px-4">Consentimento</th>
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4 text-right">Ações</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/5">
+                        {queue.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-8 text-center text-gray-400">
+                              Nenhuma mensagem na fila ainda. Crie um agendamento ou clique em &ldquo;Gerar Lembretes&rdquo;.
+                            </td>
+                          </tr>
+                        ) : (
+                          queue.map((m) => (
+                            <tr key={m.id} className="hover:bg-white/[0.02]">
+                              <td className="py-3 px-4">
+                                <span className="font-bold text-white block">{m.clientName}</span>
+                                <span className="text-gray-400 tabular-nums">{m.clientPhone}</span>
+                              </td>
+                              <td className="py-3 px-4 text-gray-200">{m.messageType}</td>
+                              <td className="py-3 px-4 text-gray-300 tabular-nums">
+                                {m.appointmentDate.split('-').reverse().join('/')} às {m.appointmentTime}
+                              </td>
+                              <td className="py-3 px-4">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full font-semibold ${
+                                    m.consentGranted
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : 'bg-red-500/15 text-red-300'
+                                  }`}
+                                >
+                                  {m.consentGranted ? 'Autorizado' : 'Bloqueado'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full font-semibold ${
+                                    m.status === 'Simulado' || m.status === 'Enviado'
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : m.status === 'Falhou'
+                                        ? 'bg-red-500/15 text-red-400'
+                                        : m.status === 'Sem Consentimento'
+                                          ? 'bg-white/10 text-gray-400'
+                                          : 'bg-amber-500/15 text-amber-300'
+                                  }`}
+                                >
+                                  {m.status} {m.attempts > 0 ? `(${m.attempts}x)` : ''}
+                                </span>
+                                {m.lastError && (
+                                  <span className="block text-[10px] text-red-300 mt-0.5">
+                                    {m.lastError}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => onProcessWhatsAppQueue([m.id])}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-black font-semibold cursor-pointer"
+                                >
+                                  Disparar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onProcessWhatsAppQueue([m.id], m.id)}
+                                  title="Testar tratamento e repetição de falha"
+                                  className="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500 text-red-300 hover:text-white font-semibold cursor-pointer"
+                                >
+                                  Simular Falha
+                                </button>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Histórico de Processamento */}
+                <div className="card-surface rounded-2xl overflow-hidden">
+                  <div className="p-4 border-b border-white/10">
+                    <h4 className="font-bold text-white text-sm">
+                      Histórico de Processamento ({logs.length})
+                    </h4>
+                  </div>
+                  <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-white/10 text-gray-400 uppercase bg-white/[0.02]">
+                          <th className="py-2.5 px-4">Horário</th>
+                          <th className="py-2.5 px-4">Cliente</th>
+                          <th className="py-2.5 px-4">Tipo / Modo</th>
+                          <th className="py-2.5 px-4">Resultado</th>
+                          <th className="py-2.5 px-4">Detalhe</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/5">
+                        {logs.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="py-6 text-center text-gray-400">
+                              Nenhum processamento registrado ainda.
+                            </td>
+                          </tr>
+                        ) : (
+                          logs.map((l) => (
+                            <tr key={l.id}>
+                              <td className="py-2.5 px-4 text-gray-400 tabular-nums whitespace-nowrap">
+                                {l.timestamp ? new Date(l.timestamp).toLocaleString('pt-BR') : '-'}
+                              </td>
+                              <td className="py-2.5 px-4 font-semibold text-white">
+                                {l.clientName}
+                              </td>
+                              <td className="py-2.5 px-4 text-gray-300">
+                                {l.messageType} · {l.mode === 'simulacao' ? 'Simulação' : 'Produção'}
+                              </td>
+                              <td className="py-2.5 px-4">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full font-semibold ${
+                                    l.outcome === 'sucesso'
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : l.outcome === 'falha'
+                                        ? 'bg-red-500/15 text-red-400'
+                                        : 'bg-white/10 text-gray-400'
+                                  }`}
+                                >
+                                  {l.outcome}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-4 text-gray-300">{l.detail}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* ABA: EMPRESAS & ACESSOS */}
-          {activeTab === 'empresas' && !isSecondary && (
+          {activeTab === 'empresas' && !isSecondary && isOwnerRole && (
             <div id="tab-empresas" className="admin-tab space-y-6 fade-in">
               <div>
                 <h2 className="text-lg sm:text-xl font-bold text-white">
@@ -3374,7 +4785,7 @@ export function AdminPanel({
           )}
 
           {/* ABA: CONFIGURAÇÕES */}
-          {activeTab === 'configuracoes' && (
+          {activeTab === 'configuracoes' && isOwnerRole && (
             <div id="tab-configuracoes" className="admin-tab space-y-6 fade-in">
               <form onSubmit={handleSettingsSubmit} className="space-y-6">
                 {/* Identidade Visual e Logomarca */}
@@ -3817,14 +5228,17 @@ export function AdminPanel({
         hours={state.settings.hours}
         defaultBarberId={newBookingDefaultBarberId}
         defaultDate={newBookingDefaultDate}
+        editingAppointment={editingAppointment}
         onClose={() => {
           setShowNewBookingModal(false);
+          setEditingAppointment(null);
           setNewBookingDefaultBarberId(undefined);
           setNewBookingDefaultDate(undefined);
         }}
         onSave={(data) => {
-          onAddManualBooking(data);
+          onSaveBooking(data);
           setShowNewBookingModal(false);
+          setEditingAppointment(null);
           setNewBookingDefaultBarberId(undefined);
           setNewBookingDefaultDate(undefined);
         }}
@@ -3832,10 +5246,11 @@ export function AdminPanel({
 
       <CompleteAppointmentModal
         appointment={completingAppointment}
+        barbers={state.barbers}
         bankAccounts={state.bankAccounts}
         onClose={() => setCompletingAppointment(null)}
-        onConfirm={(appointmentId, payment, bankAccountId) => {
-          onCompleteAppointment(appointmentId, payment, bankAccountId);
+        onConfirm={(appointmentId, payment, bankAccountId, finalPrice, commissionRate) => {
+          onCompleteAppointment(appointmentId, payment, bankAccountId, finalPrice, commissionRate);
           setCompletingAppointment(null);
         }}
         onGoToCreateAccount={goToCreateBankAccount}
@@ -3930,9 +5345,59 @@ export function AdminPanel({
         isOpen={barberModalOpen}
         editingBarber={editingBarber}
         onClose={() => setBarberModalOpen(false)}
-        onSave={(data) => {
-          onSaveBarber(data);
+        onSave={async (data) => {
+          await onSaveBarber(data);
           setBarberModalOpen(false);
+        }}
+      />
+
+      <BarberScheduleModal
+        barber={scheduleBarber}
+        shopHours={state.settings.hours}
+        onClose={() => setScheduleBarber(null)}
+        onSave={(barberId, workHours) => {
+          onSaveBarberSchedule(barberId, workHours);
+          setScheduleBarber(null);
+        }}
+      />
+
+      <StaffAccountModal
+        isOpen={staffModalOpen}
+        editingUser={editingStaffUser}
+        barbers={state.barbers}
+        onClose={() => {
+          setStaffModalOpen(false);
+          setEditingStaffUser(null);
+        }}
+        onSave={async (data) => {
+          const ok = await onSaveStaffUser(data);
+          if (ok) {
+            setStaffModalOpen(false);
+            setEditingStaffUser(null);
+          }
+        }}
+      />
+
+      <ResetPasswordModal
+        user={resetPasswordUser}
+        onClose={() => setResetPasswordUser(null)}
+        onConfirm={async (userId, newPassword) => {
+          await onResetStaffPassword(userId, newPassword);
+          setResetPasswordUser(null);
+        }}
+      />
+
+      <ClientModal
+        isOpen={clientModalOpen}
+        editingClient={editingClient}
+        onClose={() => {
+          setClientModalOpen(false);
+          setEditingClient(null);
+        }}
+        onSave={(client, isEdit) => {
+          onSaveClient(client, isEdit);
+          setClientModalOpen(false);
+          setEditingClient(null);
         }}
       />
 

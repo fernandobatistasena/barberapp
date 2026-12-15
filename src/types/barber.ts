@@ -38,6 +38,9 @@ export interface BarberItem {
   role: string;
   commission: number;
   active: boolean;
+  phone?: string;
+  email?: string;
+  workHours?: DayHours[];
 }
 
 export interface ClientItem {
@@ -46,14 +49,20 @@ export interface ClientItem {
   phone: string;
   visits: number;
   lastVisit: string;
+  whatsappConsent?: boolean;
+  whatsappConsentAt?: string;
+  notes?: string;
 }
 
 export type AppointmentStatus =
   | 'Aguardando'
   | 'Confirmado'
+  | 'Cliente Chegou'
   | 'Em Atendimento'
   | 'Concluído'
+  | 'Faltou'
   | 'Cancelado';
+
 export type PaymentMethod =
   | 'PIX'
   | 'Cartão Débito'
@@ -70,6 +79,9 @@ export interface AppointmentItem {
   serviceId: string;
   serviceName: string;
   price: number;
+  finalPrice?: number;
+  commissionRate?: number;
+  commissionAmount?: number;
   barberId: string;
   barberName: string;
   date: string;
@@ -80,6 +92,10 @@ export interface AppointmentItem {
   duration?: number;
   bankAccountId?: string;
   bankAccountName?: string;
+  whatsappConsent?: boolean;
+  arrivedAt?: string;
+  startedAt?: string;
+  completedAt?: string;
 }
 
 export type AbsencePeriodType =
@@ -89,10 +105,13 @@ export type AbsencePeriodType =
   | 'Noite'
   | 'Horário Personalizado';
 
+export type AbsenceKind = 'Folga' | 'Férias' | 'Bloqueio';
+
 export interface BarberAbsenceItem {
   id: string;
   barberId: string;
   barberName: string;
+  absenceType?: AbsenceKind;
   startDate: string;
   endDate: string;
   periodType: AbsencePeriodType;
@@ -144,6 +163,72 @@ export interface FinancialEntryItem {
 
 export type CategoryKind = 'Receita' | 'Despesa';
 
+export type StaffRole = 'proprietario' | 'recepcionista' | 'barbeiro';
+
+export interface StaffUserItem {
+  id: string;
+  name: string;
+  username: string;
+  passwordHash: string;
+  role: StaffRole;
+  active: boolean;
+  barberId?: string;
+  email?: string;
+  updatedAt?: string;
+}
+
+export interface StaffSession {
+  userId: string;
+  name: string;
+  username: string;
+  role: StaffRole;
+  barberId?: string;
+}
+
+export type WhatsAppMessageType = 'Confirmacao' | 'Lembrete' | 'Cancelamento';
+
+export type WhatsAppMessageStatus =
+  | 'Pendente'
+  | 'Simulado'
+  | 'Enviado'
+  | 'Falhou'
+  | 'Sem Consentimento';
+
+export interface WhatsAppMessageItem {
+  id: string;
+  appointmentId: string;
+  clientName: string;
+  clientPhone: string;
+  barberName: string;
+  appointmentDate: string;
+  appointmentTime: string;
+  messageType: WhatsAppMessageType;
+  messageText: string;
+  status: WhatsAppMessageStatus;
+  attempts: number;
+  scheduledFor: string;
+  consentGranted: boolean;
+  processedAt?: string;
+  lastError?: string;
+}
+
+export interface WhatsAppDispatchLog {
+  id: string;
+  messageId: string;
+  clientName: string;
+  messageType: WhatsAppMessageType;
+  mode: 'simulacao' | 'real';
+  outcome: 'sucesso' | 'falha' | 'bloqueado';
+  detail: string;
+  timestamp: string;
+}
+
+export interface WhatsAppSettings {
+  simulationMode: boolean;
+  autoProcess: boolean;
+  reminderHoursBefore: number;
+}
+
 export interface AppState {
   settings: ShopSettings;
   services: ServiceItem[];
@@ -156,6 +241,10 @@ export interface AppState {
   expenseCategories: string[];
   incomeCategories: string[];
   financialEntries: FinancialEntryItem[];
+  staffUsers: StaffUserItem[];
+  whatsappQueue: WhatsAppMessageItem[];
+  whatsappLogs: WhatsAppDispatchLog[];
+  whatsappSettings: WhatsAppSettings;
 }
 
 export interface BookingDraft {
@@ -167,12 +256,14 @@ export interface BookingDraft {
 
 export type AdminTab =
   | 'dashboard'
+  | 'meu-dia'
   | 'agenda'
   | 'servicos'
   | 'equipe'
   | 'ausencias'
   | 'clientes'
   | 'financeiro'
+  | 'whatsapp'
   | 'empresas'
   | 'configuracoes';
 

@@ -22,6 +22,7 @@ import {
   OWNER_ADMIN_EMAIL,
 } from '../firebase';
 import {
+  AbsenceKind,
   AbsencePeriodType,
   AppState,
   AppointmentItem,
@@ -33,15 +34,24 @@ import {
   CompanyAccessUser,
   CompanyItem,
   CompanyUserRole,
+  DayHours,
   ExpenseItem,
   FinancialEntryItem,
   PaymentMethod,
   ServiceItem,
   ShopSettings,
+  StaffRole,
+  StaffUserItem,
   UserAccessRole,
+  WhatsAppDispatchLog,
+  WhatsAppMessageItem,
+  WhatsAppMessageStatus,
+  WhatsAppMessageType,
+  WhatsAppSettings,
 } from '../types/barber';
 import {
   createCompanyStarterState,
+  getDefaultWhatsAppSettings,
   getTenantStorageKey,
   INDIVIDUAL_TENANT_ID,
   normalizePhoneDigits,
@@ -54,7 +64,7 @@ export interface BusySlotItem {
   barberId: string;
   date: string;
   time: string;
-  status: 'Aguardando' | 'Confirmado' | 'Em Atendimento' | 'Concluído';
+  status: 'Aguardando' | 'Confirmado' | 'Cliente Chegou' | 'Em Atendimento' | 'Concluído' | 'Faltou';
   duration?: number;
   bookingId?: string;
 }
@@ -72,6 +82,7 @@ export interface PublicBookingDoc {
   date: string;
   time: string;
   notes?: string;
+  whatsappConsent?: boolean;
 }
 
 export interface PublicCancellationDoc {
@@ -181,15 +192,22 @@ export function serializeShopPublic(settings: ShopSettings) {
 export function serializeShopPrivate(
   settings: ShopSettings,
   expenseCategories: string[],
-  incomeCategories: string[]
+  incomeCategories: string[],
+  whatsappSettings?: WhatsAppSettings
 ) {
   const expCats = expenseCategories.filter((c) => c.trim()).slice(0, 60);
   const incCats = incomeCategories.filter((c) => c.trim()).slice(0, 60);
+  const ws = whatsappSettings || getDefaultWhatsAppSettings();
   return {
     adminUser: clampStr(settings.adminUser.trim() || 'admin', 80),
     adminPass: clampStr(settings.adminPass || '1234', 80),
     expenseCategories: expCats.length > 0 ? expCats : ['Outros'],
     incomeCategories: incCats.length > 0 ? incCats : ['Receita Diversa'],
+    whatsappSettings: {
+      simulationMode: Boolean(ws.simulationMode),
+      autoProcess: Boolean(ws.autoProcess),
+      reminderHoursBefore: Math.min(72, Math.max(1, Math.round(Number(ws.reminderHoursBefore) || 2))),
+    },
     updatedAt: serverTimestamp(),
   };
 }
@@ -208,7 +226,7 @@ export function serializeService(s: ServiceItem) {
 
 export function serializeBarber(b: BarberItem) {
   const id = sanitizeFirestoreId(b.id, 'b');
-  return {
+  const payload: Record<string, unknown> = {
     id,
     name: clampStr(b.name.trim() || 'Barbeiro', 120),
     role: clampStr(b.role, 120),
@@ -216,6 +234,12 @@ export function serializeBarber(b: BarberItem) {
     active: Boolean(b.active),
     updatedAt: serverTimestamp(),
   };
+  if (b.phone && b.phone.trim()) payload.phone = clampStr(b.phone.trim(), 30);
+  if (b.email && b.email.trim()) payload.email = clampStr(b.email.trim(), 160);
+  if (Array.isArray(b.workHours) && b.workHours.length > 0) {
+    payload.workHours = b.workHours.slice(0, 7);
+  }
+  return payload;
 }
 
 export function serializeAbsence(abs: BarberAbsenceItem) {
@@ -223,10 +247,12 @@ export function serializeAbsence(abs: BarberAbsenceItem) {
   const startDate = sanitizeDateStr(abs.startDate);
   const rawEnd = sanitizeDateStr(abs.endDate);
   const endDate = rawEnd >= startDate ? rawEnd : startDate;
-  return {
+  const payload: Record<string, unknown> = {
     id,
     barberId: sanitizeFirestoreId(abs.barberId, 'b'),
     barberName: clampStr(abs.barberName.trim() || 'Profissional', 120),
+    absenceType:
+      abs.absenceType === 'Férias' || abs.absenceType === 'Bloqueio' ? abs.absenceType : 'Folga',
     startDate,
     endDate,
     periodType: abs.periodType,
@@ -235,18 +261,27 @@ export function serializeAbsence(abs: BarberAbsenceItem) {
     reason: clampStr(abs.reason.trim() || 'Ausência programada', 200),
     updatedAt: serverTimestamp(),
   };
+  return payload;
 }
 
 export function serializeClient(c: ClientItem) {
   const id = sanitizeFirestoreId(c.id, 'c');
-  return {
+  const payload: Record<string, unknown> = {
     id,
     name: clampStr(c.name.trim() || 'Cliente', 120),
     phone: clampStr(c.phone.trim() || 'Não informado', 30),
     visits: Math.min(100000, Math.max(0, Math.round(Number(c.visits) || 0))),
     lastVisit: clampStr(c.lastVisit, 20),
+    whatsappConsent: Boolean(c.whatsappConsent),
     updatedAt: serverTimestamp(),
   };
+  if (c.whatsappConsentAt && c.whatsappConsentAt.trim()) {
+    payload.whatsappConsentAt = clampStr(c.whatsappConsentAt.trim(), 40);
+  }
+  if (c.notes && c.notes.trim()) {
+    payload.notes = clampStr(c.notes.trim(), 500);
+  }
+  return payload;
 }
 
 export function serializeAppointment(a: AppointmentItem) {
@@ -267,6 +302,15 @@ export function serializeAppointment(a: AppointmentItem) {
     payment: a.payment || 'PIX',
     updatedAt: serverTimestamp(),
   };
+  if (typeof a.finalPrice === 'number' && Number.isFinite(a.finalPrice)) {
+    docData.finalPrice = Math.min(100000, Math.max(0, roundCurrency(a.finalPrice)));
+  }
+  if (typeof a.commissionRate === 'number' && Number.isFinite(a.commissionRate)) {
+    docData.commissionRate = Math.min(100, Math.max(0, Number(a.commissionRate)));
+  }
+  if (typeof a.commissionAmount === 'number' && Number.isFinite(a.commissionAmount)) {
+    docData.commissionAmount = Math.min(100000, Math.max(0, roundCurrency(a.commissionAmount)));
+  }
   if (a.duration) {
     docData.duration = sanitizeDuration(a.duration);
   }
@@ -279,6 +323,12 @@ export function serializeAppointment(a: AppointmentItem) {
   if (a.bankAccountName && a.bankAccountName.trim()) {
     docData.bankAccountName = clampStr(a.bankAccountName.trim(), 120);
   }
+  if (typeof a.whatsappConsent === 'boolean') {
+    docData.whatsappConsent = a.whatsappConsent;
+  }
+  if (a.arrivedAt) docData.arrivedAt = clampStr(a.arrivedAt, 40);
+  if (a.startedAt) docData.startedAt = clampStr(a.startedAt, 40);
+  if (a.completedAt) docData.completedAt = clampStr(a.completedAt, 40);
   return docData;
 }
 
@@ -289,7 +339,7 @@ export function serializeClientHistoryAppt(a: AppointmentItem) {
     clientName: clampStr(a.clientName.trim() || 'Cliente', 120),
     serviceId: sanitizeFirestoreId(a.serviceId, 's'),
     serviceName: clampStr(a.serviceName.trim() || 'Serviço', 120),
-    price: Math.min(100000, Math.max(0, roundCurrency(Number(a.price) || 0))),
+    price: Math.min(100000, Math.max(0, roundCurrency(Number(a.finalPrice ?? a.price) || 0))),
     barberId: sanitizeFirestoreId(a.barberId, 'b'),
     barberName: clampStr(a.barberName.trim() || 'Barbeiro', 120),
     date: sanitizeDateStr(a.date),
@@ -303,6 +353,9 @@ export function serializeClientHistoryAppt(a: AppointmentItem) {
   }
   if (a.notes && a.notes.trim()) {
     docData.notes = clampStr(a.notes.trim(), 500);
+  }
+  if (typeof a.whatsappConsent === 'boolean') {
+    docData.whatsappConsent = a.whatsappConsent;
   }
   return docData;
 }
@@ -375,6 +428,67 @@ export function serializeFinancialEntry(entry: FinancialEntryItem) {
   return docData;
 }
 
+export function serializeStaffUser(u: StaffUserItem) {
+  const id = sanitizeFirestoreId(u.id, 'st');
+  const docData: Record<string, unknown> = {
+    id,
+    name: clampStr(u.name.trim() || 'Usuário', 120),
+    username: clampStr(u.username.trim().toLowerCase() || id, 80),
+    passwordHash: clampStr(u.passwordHash || '', 200),
+    role:
+      u.role === 'proprietario' || u.role === 'recepcionista' || u.role === 'barbeiro'
+        ? u.role
+        : 'barbeiro',
+    active: Boolean(u.active),
+    updatedAt: serverTimestamp(),
+  };
+  if (u.barberId && u.barberId.trim()) {
+    docData.barberId = sanitizeFirestoreId(u.barberId, 'b');
+  }
+  if (u.email && u.email.trim()) {
+    docData.email = clampStr(u.email.trim(), 160);
+  }
+  return docData;
+}
+
+export function serializeWhatsAppMessage(m: WhatsAppMessageItem) {
+  const id = sanitizeFirestoreId(m.id, 'wa');
+  const docData: Record<string, unknown> = {
+    id,
+    appointmentId: sanitizeFirestoreId(m.appointmentId, 'a'),
+    clientName: clampStr(m.clientName.trim() || 'Cliente', 120),
+    clientPhone: clampStr(m.clientPhone.trim(), 30),
+    barberName: clampStr(m.barberName.trim(), 120),
+    appointmentDate: sanitizeDateStr(m.appointmentDate),
+    appointmentTime: sanitizeTimeStr(m.appointmentTime),
+    messageType: m.messageType,
+    messageText: clampStr(m.messageText, 1000),
+    status: m.status,
+    attempts: Math.min(50, Math.max(0, Math.round(Number(m.attempts) || 0))),
+    scheduledFor: clampStr(m.scheduledFor, 40),
+    consentGranted: Boolean(m.consentGranted),
+    updatedAt: serverTimestamp(),
+  };
+  if (m.processedAt) docData.processedAt = clampStr(m.processedAt, 40);
+  if (m.lastError) docData.lastError = clampStr(m.lastError, 300);
+  return docData;
+}
+
+export function serializeWhatsAppLog(l: WhatsAppDispatchLog) {
+  const id = sanitizeFirestoreId(l.id, 'wal');
+  return {
+    id,
+    messageId: sanitizeFirestoreId(l.messageId, 'wa'),
+    clientName: clampStr(l.clientName, 120),
+    messageType: l.messageType,
+    mode: l.mode === 'real' ? 'real' : 'simulacao',
+    outcome: l.outcome === 'falha' || l.outcome === 'bloqueado' ? l.outcome : 'sucesso',
+    detail: clampStr(l.detail, 300),
+    timestamp: clampStr(l.timestamp, 40),
+    updatedAt: serverTimestamp(),
+  };
+}
+
 export type BatchOp =
   | { type: 'set'; path: string; data: Record<string, unknown> }
   | { type: 'delete'; path: string };
@@ -437,7 +551,8 @@ export async function seedCloudFromState(
     data: serializeShopPrivate(
       state.settings,
       state.expenseCategories,
-      state.incomeCategories
+      state.incomeCategories,
+      state.whatsappSettings
     ),
   });
 
@@ -448,24 +563,28 @@ export async function seedCloudFromState(
 
   state.barbers.forEach((b) => {
     const data = serializeBarber(b);
-    ops.push({ type: 'set', path: tenantDocPath(tenantId, `barbers/${data.id}`), data });
+    ops.push({ type: 'set', path: tenantDocPath(tenantId, `barbers/${String(data.id)}`), data });
   });
 
   state.absences.forEach((abs) => {
     const data = serializeAbsence(abs);
-    ops.push({ type: 'set', path: tenantDocPath(tenantId, `barber_absences/${data.id}`), data });
+    ops.push({
+      type: 'set',
+      path: tenantDocPath(tenantId, `barber_absences/${String(data.id)}`),
+      data,
+    });
   });
 
   state.clients.forEach((c) => {
     const data = serializeClient(c);
-    ops.push({ type: 'set', path: tenantDocPath(tenantId, `clients/${data.id}`), data });
+    ops.push({ type: 'set', path: tenantDocPath(tenantId, `clients/${String(data.id)}`), data });
   });
 
   state.appointments.forEach((a) => {
     const dur = a.duration ?? serviceDurationMap.get(a.serviceId) ?? 30;
     const withDur: AppointmentItem = { ...a, duration: dur };
     const data = serializeAppointment(withDur);
-    ops.push({ type: 'set', path: tenantDocPath(tenantId, `appointments/${data.id}`), data });
+    ops.push({ type: 'set', path: tenantDocPath(tenantId, `appointments/${String(data.id)}`), data });
 
     const historyPath = getClientHistoryPath(a.clientPhone, String(data.id), tenantId);
     if (historyPath) {
@@ -476,7 +595,7 @@ export async function seedCloudFromState(
       });
     }
 
-    if (a.status !== 'Cancelado') {
+    if (a.status !== 'Cancelado' && a.status !== 'Faltou') {
       const slotId = getSlotDocId(String(data.barberId), String(data.date), String(data.time));
       ops.push({
         type: 'set',
@@ -501,14 +620,41 @@ export async function seedCloudFromState(
 
   state.expenses.forEach((exp) => {
     const data = serializeExpense(exp);
-    ops.push({ type: 'set', path: tenantDocPath(tenantId, `expenses/${data.id}`), data });
+    ops.push({ type: 'set', path: tenantDocPath(tenantId, `expenses/${String(data.id)}`), data });
   });
 
   state.financialEntries.forEach((entry) => {
     const data = serializeFinancialEntry(entry);
     ops.push({
       type: 'set',
-      path: tenantDocPath(tenantId, `financial_entries/${data.id}`),
+      path: tenantDocPath(tenantId, `financial_entries/${String(data.id)}`),
+      data,
+    });
+  });
+
+  (state.staffUsers || []).forEach((u) => {
+    const data = serializeStaffUser(u);
+    ops.push({
+      type: 'set',
+      path: tenantDocPath(tenantId, `staff_users/${String(data.id)}`),
+      data,
+    });
+  });
+
+  (state.whatsappQueue || []).forEach((m) => {
+    const data = serializeWhatsAppMessage(m);
+    ops.push({
+      type: 'set',
+      path: tenantDocPath(tenantId, `whatsapp_queue/${String(data.id)}`),
+      data,
+    });
+  });
+
+  (state.whatsappLogs || []).forEach((l) => {
+    const data = serializeWhatsAppLog(l);
+    ops.push({
+      type: 'set',
+      path: tenantDocPath(tenantId, `whatsapp_logs/${String(data.id)}`),
       data,
     });
   });
@@ -532,7 +678,7 @@ export async function syncBusySlot(
   const slotRef = tenantDocRef(tenantId, 'busy_slots', slotId);
   const slotPath = tenantDocPath(tenantId, `busy_slots/${slotId}`);
 
-  if (status === 'Cancelado') {
+  if (status === 'Cancelado' || status === 'Faltou') {
     try {
       await deleteDoc(slotRef);
     } catch (error) {
@@ -586,6 +732,7 @@ export async function submitPublicBookingToCloud(params: {
   barber: BarberItem;
   date: string;
   time: string;
+  whatsappConsent?: boolean;
   tenantId?: string;
 }): Promise<void> {
   const tenantId = params.tenantId || INDIVIDUAL_TENANT_ID;
@@ -609,6 +756,7 @@ export async function submitPublicBookingToCloud(params: {
     barberName: clampStr(params.barber.name.trim() || 'Barbeiro', 120),
     date,
     time,
+    whatsappConsent: Boolean(params.whatsappConsent),
     createdAt: serverTimestamp(),
   };
   if (params.notes && params.notes.trim()) {
@@ -643,6 +791,7 @@ export async function submitPublicBookingToCloud(params: {
       time,
       status: 'Aguardando',
       payment: 'PIX',
+      whatsappConsent: Boolean(params.whatsappConsent),
       updatedAt: serverTimestamp(),
     };
     if (bookingPayload.notes) {
@@ -856,6 +1005,9 @@ export function subscribePublicCloudData(
           role: String(d.role || ''),
           commission: Number(d.commission) || 0,
           active: Boolean(d.active),
+          phone: typeof d.phone === 'string' ? d.phone : undefined,
+          email: typeof d.email === 'string' ? d.email : undefined,
+          workHours: Array.isArray(d.workHours) ? (d.workHours as DayHours[]) : undefined,
         };
       });
       callbacks.onBarbers(items);
@@ -873,6 +1025,7 @@ export function subscribePublicCloudData(
           id: String(d.id || docSnap.id),
           barberId: String(d.barberId || ''),
           barberName: String(d.barberName || ''),
+          absenceType: (d.absenceType as AbsenceKind) || 'Folga',
           startDate: String(d.startDate || ''),
           endDate: String(d.endDate || ''),
           periodType: (d.periodType as AbsencePeriodType) || 'Dia Inteiro',
@@ -890,7 +1043,14 @@ export function subscribePublicCloudData(
   const unsubBusySlots = onSnapshot(
     query(
       tenantCollectionRef(tenantId, 'busy_slots'),
-      where('status', 'in', ['Aguardando', 'Confirmado', 'Em Atendimento', 'Concluído']),
+      where('status', 'in', [
+        'Aguardando',
+        'Confirmado',
+        'Cliente Chegou',
+        'Em Atendimento',
+        'Concluído',
+        'Faltou',
+      ]),
       limit(500)
     ),
     (snap) => {
@@ -928,6 +1088,7 @@ export function subscribeAdminCloudData(
       adminPass: string;
       expenseCategories: string[];
       incomeCategories: string[];
+      whatsappSettings?: WhatsAppSettings;
     }) => void;
     onAllBarbers: (barbers: BarberItem[]) => void;
     onAbsences: (absences: BarberAbsenceItem[]) => void;
@@ -938,6 +1099,9 @@ export function subscribeAdminCloudData(
     onFinancialEntries: (entries: FinancialEntryItem[]) => void;
     onPublicBookings: (bookings: PublicBookingDoc[]) => void;
     onPublicCancellations: (cancellations: PublicCancellationDoc[]) => void;
+    onStaffUsers?: (staffUsers: StaffUserItem[]) => void;
+    onWhatsAppQueue?: (queue: WhatsAppMessageItem[]) => void;
+    onWhatsAppLogs?: (logs: WhatsAppDispatchLog[]) => void;
   },
   tenantId: string = INDIVIDUAL_TENANT_ID
 ): Unsubscribe {
@@ -946,11 +1110,19 @@ export function subscribeAdminCloudData(
     (snap) => {
       if (!snap.exists()) return;
       const d = snap.data();
+      const wsRaw = d.whatsappSettings as Partial<WhatsAppSettings> | undefined;
       callbacks.onShopPrivate({
         adminUser: String(d.adminUser || 'admin'),
         adminPass: String(d.adminPass || '1234'),
         expenseCategories: Array.isArray(d.expenseCategories) ? d.expenseCategories : [],
         incomeCategories: Array.isArray(d.incomeCategories) ? d.incomeCategories : [],
+        whatsappSettings: wsRaw
+          ? {
+              simulationMode: Boolean(wsRaw.simulationMode ?? true),
+              autoProcess: Boolean(wsRaw.autoProcess ?? true),
+              reminderHoursBefore: Number(wsRaw.reminderHoursBefore) || 2,
+            }
+          : undefined,
       });
     },
     (error) =>
@@ -968,6 +1140,9 @@ export function subscribeAdminCloudData(
           role: String(d.role || ''),
           commission: Number(d.commission) || 0,
           active: Boolean(d.active),
+          phone: typeof d.phone === 'string' ? d.phone : undefined,
+          email: typeof d.email === 'string' ? d.email : undefined,
+          workHours: Array.isArray(d.workHours) ? (d.workHours as DayHours[]) : undefined,
         };
       });
       callbacks.onAllBarbers(items);
@@ -985,6 +1160,7 @@ export function subscribeAdminCloudData(
           id: String(d.id || docSnap.id),
           barberId: String(d.barberId || ''),
           barberName: String(d.barberName || ''),
+          absenceType: (d.absenceType as AbsenceKind) || 'Folga',
           startDate: String(d.startDate || ''),
           endDate: String(d.endDate || ''),
           periodType: (d.periodType as AbsencePeriodType) || 'Dia Inteiro',
@@ -1010,6 +1186,9 @@ export function subscribeAdminCloudData(
           phone: String(d.phone || ''),
           visits: Number(d.visits) || 0,
           lastVisit: String(d.lastVisit || ''),
+          whatsappConsent: typeof d.whatsappConsent === 'boolean' ? d.whatsappConsent : undefined,
+          whatsappConsentAt: typeof d.whatsappConsentAt === 'string' ? d.whatsappConsentAt : undefined,
+          notes: typeof d.notes === 'string' ? d.notes : undefined,
         };
       });
       callbacks.onClients(items);
@@ -1031,6 +1210,9 @@ export function subscribeAdminCloudData(
           serviceId: String(d.serviceId || ''),
           serviceName: String(d.serviceName || ''),
           price: Number(d.price) || 0,
+          finalPrice: typeof d.finalPrice === 'number' ? d.finalPrice : undefined,
+          commissionRate: typeof d.commissionRate === 'number' ? d.commissionRate : undefined,
+          commissionAmount: typeof d.commissionAmount === 'number' ? d.commissionAmount : undefined,
           duration: typeof d.duration === 'number' ? d.duration : undefined,
           barberId: String(d.barberId || ''),
           barberName: String(d.barberName || ''),
@@ -1041,6 +1223,10 @@ export function subscribeAdminCloudData(
           payment: d.payment as AppointmentItem['payment'],
           bankAccountId: typeof d.bankAccountId === 'string' ? d.bankAccountId : undefined,
           bankAccountName: typeof d.bankAccountName === 'string' ? d.bankAccountName : undefined,
+          whatsappConsent: typeof d.whatsappConsent === 'boolean' ? d.whatsappConsent : undefined,
+          arrivedAt: typeof d.arrivedAt === 'string' ? d.arrivedAt : undefined,
+          startedAt: typeof d.startedAt === 'string' ? d.startedAt : undefined,
+          completedAt: typeof d.completedAt === 'string' ? d.completedAt : undefined,
         };
       });
       callbacks.onAppointments(items);
@@ -1134,6 +1320,7 @@ export function subscribeAdminCloudData(
           date: String(d.date || ''),
           time: String(d.time || ''),
           notes: typeof d.notes === 'string' ? d.notes : undefined,
+          whatsappConsent: typeof d.whatsappConsent === 'boolean' ? d.whatsappConsent : undefined,
         };
       });
       callbacks.onPublicBookings(items);
@@ -1163,6 +1350,86 @@ export function subscribeAdminCloudData(
       )
   );
 
+  const unsubStaffUsers = callbacks.onStaffUsers
+    ? onSnapshot(
+        query(tenantCollectionRef(tenantId, 'staff_users'), limit(100)),
+        (snap) => {
+          const items: StaffUserItem[] = snap.docs.map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              id: String(d.id || docSnap.id),
+              name: String(d.name || ''),
+              username: String(d.username || ''),
+              passwordHash: String(d.passwordHash || ''),
+              role: (d.role as StaffRole) || 'barbeiro',
+              active: Boolean(d.active),
+              barberId: typeof d.barberId === 'string' ? d.barberId : undefined,
+              email: typeof d.email === 'string' ? d.email : undefined,
+            };
+          });
+          callbacks.onStaffUsers?.(items);
+        },
+        (error) =>
+          handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'staff_users'))
+      )
+    : () => {};
+
+  const unsubWhatsAppQueue = callbacks.onWhatsAppQueue
+    ? onSnapshot(
+        query(tenantCollectionRef(tenantId, 'whatsapp_queue'), limit(300)),
+        (snap) => {
+          const items: WhatsAppMessageItem[] = snap.docs.map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              id: String(d.id || docSnap.id),
+              appointmentId: String(d.appointmentId || ''),
+              clientName: String(d.clientName || ''),
+              clientPhone: String(d.clientPhone || ''),
+              barberName: String(d.barberName || ''),
+              appointmentDate: String(d.appointmentDate || ''),
+              appointmentTime: String(d.appointmentTime || ''),
+              messageType: (d.messageType as WhatsAppMessageType) || 'Confirmacao',
+              messageText: String(d.messageText || ''),
+              status: (d.status as WhatsAppMessageStatus) || 'Pendente',
+              attempts: Number(d.attempts) || 0,
+              scheduledFor: String(d.scheduledFor || ''),
+              consentGranted: Boolean(d.consentGranted),
+              processedAt: typeof d.processedAt === 'string' ? d.processedAt : undefined,
+              lastError: typeof d.lastError === 'string' ? d.lastError : undefined,
+            };
+          });
+          callbacks.onWhatsAppQueue?.(items);
+        },
+        (error) =>
+          handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'whatsapp_queue'))
+      )
+    : () => {};
+
+  const unsubWhatsAppLogs = callbacks.onWhatsAppLogs
+    ? onSnapshot(
+        query(tenantCollectionRef(tenantId, 'whatsapp_logs'), limit(300)),
+        (snap) => {
+          const items: WhatsAppDispatchLog[] = snap.docs.map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              id: String(d.id || docSnap.id),
+              messageId: String(d.messageId || ''),
+              clientName: String(d.clientName || ''),
+              messageType: (d.messageType as WhatsAppMessageType) || 'Confirmacao',
+              mode: d.mode === 'real' ? 'real' : 'simulacao',
+              outcome:
+                d.outcome === 'falha' || d.outcome === 'bloqueado' ? d.outcome : 'sucesso',
+              detail: String(d.detail || ''),
+              timestamp: String(d.timestamp || ''),
+            };
+          });
+          callbacks.onWhatsAppLogs?.(items);
+        },
+        (error) =>
+          handleFirestoreError(error, OperationType.LIST, tenantDocPath(tenantId, 'whatsapp_logs'))
+      )
+    : () => {};
+
   return () => {
     unsubPrivate();
     unsubAllBarbers();
@@ -1174,6 +1441,9 @@ export function subscribeAdminCloudData(
     unsubEntries();
     unsubPublicBookings();
     unsubPublicCancellations();
+    unsubStaffUsers();
+    unsubWhatsAppQueue();
+    unsubWhatsAppLogs();
   };
 }
 
@@ -1354,6 +1624,9 @@ export async function deleteCompanyFromCloud(
     'bank_accounts',
     'expenses',
     'financial_entries',
+    'staff_users',
+    'whatsapp_queue',
+    'whatsapp_logs',
   ];
 
   const ops: BatchOp[] = [];

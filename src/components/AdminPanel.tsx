@@ -20,7 +20,6 @@ import {
   ServiceItem,
   ShopSettings,
   StaffRole,
-  StaffUserItem,
   WhatsAppSettings,
 } from '../types/barber';
 import {
@@ -32,6 +31,7 @@ import {
   getAppointmentRevenue,
   getEffectiveBarberHours,
   getTodayStr,
+  safeStorage,
   shiftDateStr,
 } from '../data/defaultState';
 import { OWNER_ADMIN_EMAIL } from '../firebase';
@@ -50,10 +50,14 @@ import {
   FinancialEntryModal,
   NewBookingModal,
   PayExpenseModal,
-  ResetPasswordModal,
   ServiceModal,
-  StaffAccountModal,
 } from './AdminModals';
+import {
+  BARBERAPP_FIELD_TOUR_STEPS,
+  BarberAppFieldTourOverlay,
+  BarberAppOnboardingModal,
+  getTutorialStorageKey,
+} from './GuidedTourWizard';
 
 interface AdminPanelProps {
   state: AppState;
@@ -94,8 +98,6 @@ interface AdminPanelProps {
     commission: number;
     phone?: string;
     email?: string;
-    username?: string;
-    initialPassword?: string;
   }) => Promise<void> | void;
   onSaveBarberSchedule: (barberId: string, workHours: DayHours[]) => void;
   onConfirmDeleteBarber: (barberId: string, reassignAction: string) => void;
@@ -103,7 +105,7 @@ interface AdminPanelProps {
   onDeleteAbsence: (id: string) => void;
   onSaveClient: (client: ClientItem, isEdit: boolean) => void;
   onConfirmDeleteClient: (clientId: string, mode: 'keep_finance' | 'purge_all') => void;
-  onSaveStaffUser: (data: {
+  onSaveStaffUser?: (data: {
     id?: string;
     name: string;
     username: string;
@@ -113,13 +115,13 @@ interface AdminPanelProps {
     active: boolean;
     password?: string;
   }) => Promise<boolean>;
-  onResetStaffPassword: (userId: string, newPassword: string) => Promise<void> | void;
-  onToggleStaffUserActive: (userId: string) => void;
-  onDeleteStaffUser: (userId: string) => void;
-  onUpdateWhatsAppSettings: (patch: Partial<WhatsAppSettings>) => void;
-  onProcessWhatsAppQueue: (targetIds?: string[], simulateFailureId?: string) => void;
-  onRetryFailedWhatsApp: () => void;
-  onEnqueueReminders: () => void;
+  onResetStaffPassword?: (userId: string, newPassword: string) => Promise<void> | void;
+  onToggleStaffUserActive?: (userId: string) => void;
+  onDeleteStaffUser?: (userId: string) => void;
+  onUpdateWhatsAppSettings?: (patch: Partial<WhatsAppSettings>) => void;
+  onProcessWhatsAppQueue?: (targetIds?: string[], simulateFailureId?: string) => void;
+  onRetryFailedWhatsApp?: () => void;
+  onEnqueueReminders?: () => void;
   onSaveBankAccount: (account: BankAccountItem, isEdit: boolean) => void;
   onDeleteBankAccount: (id: string) => void;
   onSaveExpense: (data: {
@@ -170,7 +172,7 @@ const TAB_TITLES: Record<AdminTab, string> = {
   ausencias: 'Ausências & Bloqueios',
   clientes: 'Base de Clientes',
   financeiro: 'Painel Financeiro (Proprietário)',
-  whatsapp: 'WhatsApp & Lembretes',
+  whatsapp: 'WhatsApp',
   empresas: 'Empresas & Acessos',
   configuracoes: 'Configurações da Loja',
 };
@@ -184,7 +186,6 @@ const NAV_ITEMS: { id: AdminTab; icon: string; label: string }[] = [
   { id: 'ausencias', icon: 'fa-plane-departure', label: 'Ausências' },
   { id: 'clientes', icon: 'fa-users', label: 'Clientes' },
   { id: 'financeiro', icon: 'fa-wallet', label: 'Financeiro' },
-  { id: 'whatsapp', icon: 'fa-paper-plane', label: 'WhatsApp' },
   { id: 'empresas', icon: 'fa-building-shield', label: 'Empresas & Acessos' },
   { id: 'configuracoes', icon: 'fa-gear', label: 'Configurações' },
 ];
@@ -218,14 +219,6 @@ export function AdminPanel({
   onDeleteAbsence,
   onSaveClient,
   onConfirmDeleteClient,
-  onSaveStaffUser,
-  onResetStaffPassword,
-  onToggleStaffUserActive,
-  onDeleteStaffUser,
-  onUpdateWhatsAppSettings,
-  onProcessWhatsAppQueue,
-  onRetryFailedWhatsApp,
-  onEnqueueReminders,
   onSaveBankAccount,
   onDeleteBankAccount,
   onSaveExpense,
@@ -257,6 +250,11 @@ export function AdminPanel({
     staffRole === 'barbeiro' ? 'meu-dia' : 'dashboard'
   );
   const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>('resumo');
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(
+    () => safeStorage.get(getTutorialStorageKey(activeTenantId)) !== '1'
+  );
+  const [fieldTourOpen, setFieldTourOpen] = useState<boolean>(false);
+  const [fieldTourStep, setFieldTourStep] = useState<number>(0);
 
   // Empresas & Acessos form/filter state
   const [newCompanyName, setNewCompanyName] = useState('');
@@ -333,9 +331,6 @@ export function AdminPanel({
   const [clientModalOpen, setClientModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientItem | null>(null);
   const [clientToDelete, setClientToDelete] = useState<ClientItem | null>(null);
-  const [staffModalOpen, setStaffModalOpen] = useState(false);
-  const [editingStaffUser, setEditingStaffUser] = useState<StaffUserItem | null>(null);
-  const [resetPasswordUser, setResetPasswordUser] = useState<StaffUserItem | null>(null);
 
   // Finance modals
   const [bankAccountModalOpen, setBankAccountModalOpen] = useState(false);
@@ -370,21 +365,6 @@ export function AdminPanel({
   const isBarberRole = staffRole === 'barbeiro';
 
   const allowedTabsForRole: AdminTab[] = useMemo(() => {
-    if (staffRole === 'barbeiro') {
-      return ['meu-dia', 'agenda', 'ausencias'];
-    }
-    if (staffRole === 'recepcionista') {
-      return [
-        'dashboard',
-        'meu-dia',
-        'agenda',
-        'servicos',
-        'equipe',
-        'ausencias',
-        'clientes',
-        'whatsapp',
-      ];
-    }
     const all: AdminTab[] = [
       'dashboard',
       'meu-dia',
@@ -394,16 +374,58 @@ export function AdminPanel({
       'ausencias',
       'clientes',
       'financeiro',
-      'whatsapp',
       'empresas',
       'configuracoes',
     ];
     return isSecondary ? all.filter((t) => t !== 'empresas') : all;
-  }, [staffRole, isSecondary]);
+  }, [isSecondary]);
+
+  const visibleTourSteps = useMemo(
+    () => BARBERAPP_FIELD_TOUR_STEPS.filter((st) => allowedTabsForRole.includes(st.tab)),
+    [allowedTabsForRole]
+  );
+
+  useEffect(() => {
+    const seen = safeStorage.get(getTutorialStorageKey(activeTenantId)) === '1';
+    if (!seen) {
+      setOnboardingOpen(true);
+    }
+  }, [activeTenantId]);
+
+  useEffect(() => {
+    if (!fieldTourOpen || visibleTourSteps.length === 0) return;
+    const clampedIdx = Math.min(fieldTourStep, visibleTourSteps.length - 1);
+    const targetTab = visibleTourSteps[clampedIdx]?.tab;
+    if (targetTab && allowedTabsForRole.includes(targetTab)) {
+      setActiveTab(targetTab);
+    }
+  }, [fieldTourOpen, fieldTourStep, visibleTourSteps, allowedTabsForRole]);
+
+  const markTutorialSeen = () => {
+    safeStorage.set(getTutorialStorageKey(activeTenantId), '1');
+  };
+
+  const handleSkipAllTutorial = () => {
+    markTutorialSeen();
+    setOnboardingOpen(false);
+    setFieldTourOpen(false);
+  };
+
+  const handleStartFieldTour = () => {
+    markTutorialSeen();
+    setOnboardingOpen(false);
+    setFieldTourStep(0);
+    setFieldTourOpen(true);
+  };
+
+  const handleOpenTutorialManually = () => {
+    setFieldTourOpen(false);
+    setOnboardingOpen(true);
+  };
 
   useEffect(() => {
     if (!allowedTabsForRole.includes(activeTab)) {
-      setActiveTab(allowedTabsForRole[0] || 'meu-dia');
+      setActiveTab(allowedTabsForRole[0] || 'dashboard');
     }
   }, [allowedTabsForRole, activeTab]);
 
@@ -1137,9 +1159,6 @@ export function AdminPanel({
         <nav className="p-3 flex lg:flex-col gap-1 overflow-x-auto">
           {visibleNavItems.map((item) => {
             const isActive = activeTab === item.id;
-            const waPendingCount = (state.whatsappQueue || []).filter(
-              (m) => m.status === 'Pendente' || m.status === 'Falhou'
-            ).length;
             return (
               <button
                 key={item.id}
@@ -1170,11 +1189,6 @@ export function AdminPanel({
                 {item.id === 'financeiro' && pendingExpenses.length > 0 && (
                   <span className="ml-auto text-xs bg-red-500/20 text-red-400 px-2 py-0.5 rounded-full font-semibold">
                     {pendingExpenses.length}
-                  </span>
-                )}
-                {item.id === 'whatsapp' && waPendingCount > 0 && (
-                  <span className="ml-auto text-xs bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-full font-semibold">
-                    {waPendingCount}
                   </span>
                 )}
                 {item.id === 'empresas' && isMaster && visibleCompanies.length > 0 && (
@@ -1268,6 +1282,17 @@ export function AdminPanel({
             >
               <i className="fa-solid fa-calendar-check text-amber-400" />{' '}
               <span className="hidden sm:inline">Visão Cliente</span>
+            </button>
+            <button
+              type="button"
+              id="btn-admin-tutorial-tour"
+              onClick={handleOpenTutorialManually}
+              title="Reabrir Tutorial e Tour do BarberApp"
+              className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <i className="fa-solid fa-compass text-amber-400" />
+              <span className="hidden sm:inline">Tutorial / Tour</span>
+              <span className="sm:hidden">Tour</span>
             </button>
             <button
               type="button"
@@ -2421,119 +2446,6 @@ export function AdminPanel({
                     </div>
                   );
                 })}
-              </div>
-
-              {/* Gerenciamento de Usuários e Senhas da Equipe */}
-              <div className="card-surface rounded-2xl p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
-                  <div>
-                    <h3 className="font-bold text-white flex items-center gap-2">
-                      <i className="fa-solid fa-user-shield text-amber-400" /> Acessos &amp; Contas
-                      da Equipe
-                    </h3>
-                    <p className="text-xs text-gray-400 mt-0.5">
-                      Crie acessos de Proprietário, Recepcionista ou Barbeiro, redefina senhas e ative/desative contas.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingStaffUser(null);
-                      setStaffModalOpen(true);
-                    }}
-                    className="px-4 py-2 rounded-xl bg-white/10 hover:bg-amber-500 text-white hover:text-black text-xs font-bold flex items-center gap-2 transition cursor-pointer"
-                  >
-                    <i className="fa-solid fa-plus" /> Novo Usuário da Equipe
-                  </button>
-                </div>
-
-                <div className="space-y-2.5">
-                  {(state.staffUsers || []).length === 0 ? (
-                    <p className="text-xs text-gray-400 py-4 text-center">
-                      Nenhum usuário cadastrado para login por perfil.
-                    </p>
-                  ) : (
-                    (state.staffUsers || []).map((u) => {
-                      const linkedBarber = u.barberId
-                        ? state.barbers.find((b) => b.id === u.barberId)
-                        : undefined;
-                      const roleLabel =
-                        u.role === 'proprietario'
-                          ? 'Proprietário'
-                          : u.role === 'recepcionista'
-                            ? 'Recepcionista'
-                            : 'Barbeiro';
-
-                      return (
-                        <div
-                          key={u.id}
-                          className="p-3.5 rounded-xl bg-[#0B0C0E] border border-white/10 flex flex-wrap items-center justify-between gap-3"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-bold text-sm text-white">{u.name}</span>
-                              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300">
-                                {roleLabel}
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                                  u.active
-                                    ? 'bg-emerald-500/15 text-emerald-400'
-                                    : 'bg-red-500/15 text-red-400'
-                                }`}
-                              >
-                                {u.active ? 'Ativo' : 'Desativado'}
-                              </span>
-                            </div>
-                            <p className="text-xs text-gray-400 mt-0.5">
-                              Login: <strong className="text-gray-200">{u.username}</strong>
-                              {linkedBarber ? ` · Vinculado a: ${linkedBarber.name}` : ''}
-                              {u.email ? ` · ${u.email}` : ''}
-                            </p>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => onToggleStaffUserActive(u.id)}
-                              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                                u.active
-                                  ? 'bg-red-500/15 hover:bg-red-500 text-red-300 hover:text-white'
-                                  : 'bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-black'
-                              }`}
-                            >
-                              {u.active ? 'Desativar' : 'Ativar'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setResetPasswordUser(u)}
-                              className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-black text-xs font-semibold transition cursor-pointer"
-                            >
-                              <i className="fa-solid fa-key mr-1" /> Redefinir Senha
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingStaffUser(u);
-                                setStaffModalOpen(true);
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white cursor-pointer"
-                            >
-                              <i className="fa-solid fa-pen" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteStaffUser(u.id)}
-                              className="px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-xs text-red-400 hover:text-white transition cursor-pointer"
-                            >
-                              <i className="fa-solid fa-trash" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
               </div>
             </div>
           )}
@@ -4028,248 +3940,6 @@ export function AdminPanel({
             </div>
           )}
 
-          {/* ABA: WHATSAPP & FILA AUTOMÁTICA */}
-          {activeTab === 'whatsapp' && (() => {
-            const ws = state.whatsappSettings || {
-              simulationMode: true,
-              autoProcess: false,
-              reminderHoursBefore: 2,
-            };
-            const queue = state.whatsappQueue || [];
-            const logs = state.whatsappLogs || [];
-            const pendingCount = queue.filter((m) => m.status === 'Pendente').length;
-            const failedCount = queue.filter((m) => m.status === 'Falhou').length;
-
-            return (
-              <div id="tab-whatsapp" className="admin-tab space-y-6 fade-in">
-                <div className="card-surface rounded-2xl p-5 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
-                    <div>
-                      <h3 className="font-bold text-white text-base flex items-center gap-2">
-                        <i className="fa-brands fa-whatsapp text-emerald-400" /> Fila de Confirmações e Lembretes
-                      </h3>
-                      <p className="text-xs text-gray-400 mt-0.5">
-                        Mensagens só são enviadas para clientes com consentimento registrado. Teste no Modo Simulação ou habilite o processamento automático.
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[#0B0C0E] border border-white/10 text-xs text-white cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={ws.simulationMode}
-                          onChange={(e) =>
-                            onUpdateWhatsAppSettings({ simulationMode: e.target.checked })
-                          }
-                          className="accent-amber-500 rounded"
-                        />
-                        <span>Modo de Simulação</span>
-                      </label>
-                      <label className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[#0B0C0E] border border-white/10 text-xs text-white cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={ws.autoProcess}
-                          onChange={(e) =>
-                            onUpdateWhatsAppSettings({ autoProcess: e.target.checked })
-                          }
-                          className="accent-emerald-500 rounded"
-                        />
-                        <span>Processamento Automático (20s)</span>
-                      </label>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-                      <span className="px-3 py-1 rounded-full bg-amber-500/15 text-amber-300 font-semibold">
-                        Pendentes: {pendingCount}
-                      </span>
-                      <span className="px-3 py-1 rounded-full bg-red-500/15 text-red-300 font-semibold">
-                        Falhas: {failedCount}
-                      </span>
-                      <span className="px-3 py-1 rounded-full bg-white/10 text-gray-300 font-semibold">
-                        Histórico: {logs.length} registro(s)
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={onEnqueueReminders}
-                        className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        <i className="fa-regular fa-bell mr-1.5 text-amber-400" /> Gerar Lembretes
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onRetryFailedWhatsApp}
-                        disabled={failedCount === 0}
-                        className="px-3.5 py-2 rounded-xl bg-red-500/15 hover:bg-red-500 text-red-300 hover:text-white disabled:opacity-40 text-xs font-bold transition cursor-pointer"
-                      >
-                        <i className="fa-solid fa-rotate-right mr-1.5" /> Repetir Falhas ({failedCount})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onProcessWhatsAppQueue()}
-                        className="px-4 py-2 rounded-xl gold-gradient text-black text-xs font-bold cursor-pointer"
-                      >
-                        <i className="fa-solid fa-paper-plane mr-1.5" /> Processar Fila ({pendingCount})
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Fila de Envios */}
-                <div className="card-surface rounded-2xl overflow-hidden">
-                  <div className="p-4 border-b border-white/10">
-                    <h4 className="font-bold text-white text-sm">Fila de Mensagens ({queue.length})</h4>
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="border-b border-white/10 text-gray-400 uppercase bg-white/[0.02]">
-                          <th className="py-3 px-4">Cliente</th>
-                          <th className="py-3 px-4">Tipo</th>
-                          <th className="py-3 px-4">Atendimento</th>
-                          <th className="py-3 px-4">Consentimento</th>
-                          <th className="py-3 px-4">Status</th>
-                          <th className="py-3 px-4 text-right">Ações</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-white/5">
-                        {queue.length === 0 ? (
-                          <tr>
-                            <td colSpan={6} className="py-8 text-center text-gray-400">
-                              Nenhuma mensagem na fila ainda. Crie um agendamento ou clique em &ldquo;Gerar Lembretes&rdquo;.
-                            </td>
-                          </tr>
-                        ) : (
-                          queue.map((m) => (
-                            <tr key={m.id} className="hover:bg-white/[0.02]">
-                              <td className="py-3 px-4">
-                                <span className="font-bold text-white block">{m.clientName}</span>
-                                <span className="text-gray-400 tabular-nums">{m.clientPhone}</span>
-                              </td>
-                              <td className="py-3 px-4 text-gray-200">{m.messageType}</td>
-                              <td className="py-3 px-4 text-gray-300 tabular-nums">
-                                {m.appointmentDate.split('-').reverse().join('/')} às {m.appointmentTime}
-                              </td>
-                              <td className="py-3 px-4">
-                                <span
-                                  className={`px-2 py-0.5 rounded-full font-semibold ${
-                                    m.consentGranted
-                                      ? 'bg-emerald-500/15 text-emerald-400'
-                                      : 'bg-red-500/15 text-red-300'
-                                  }`}
-                                >
-                                  {m.consentGranted ? 'Autorizado' : 'Bloqueado'}
-                                </span>
-                              </td>
-                              <td className="py-3 px-4">
-                                <span
-                                  className={`px-2 py-0.5 rounded-full font-semibold ${
-                                    m.status === 'Simulado' || m.status === 'Enviado'
-                                      ? 'bg-emerald-500/15 text-emerald-400'
-                                      : m.status === 'Falhou'
-                                        ? 'bg-red-500/15 text-red-400'
-                                        : m.status === 'Sem Consentimento'
-                                          ? 'bg-white/10 text-gray-400'
-                                          : 'bg-amber-500/15 text-amber-300'
-                                  }`}
-                                >
-                                  {m.status} {m.attempts > 0 ? `(${m.attempts}x)` : ''}
-                                </span>
-                                {m.lastError && (
-                                  <span className="block text-[10px] text-red-300 mt-0.5">
-                                    {m.lastError}
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  onClick={() => onProcessWhatsAppQueue([m.id])}
-                                  className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-black font-semibold cursor-pointer"
-                                >
-                                  Disparar
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onProcessWhatsAppQueue([m.id], m.id)}
-                                  title="Testar tratamento e repetição de falha"
-                                  className="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500 text-red-300 hover:text-white font-semibold cursor-pointer"
-                                >
-                                  Simular Falha
-                                </button>
-                              </td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                {/* Histórico de Processamento */}
-                <div className="card-surface rounded-2xl overflow-hidden">
-                  <div className="p-4 border-b border-white/10">
-                    <h4 className="font-bold text-white text-sm">
-                      Histórico de Processamento ({logs.length})
-                    </h4>
-                  </div>
-                  <div className="overflow-x-auto max-h-80 overflow-y-auto">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="border-b border-white/10 text-gray-400 uppercase bg-white/[0.02]">
-                          <th className="py-2.5 px-4">Horário</th>
-                          <th className="py-2.5 px-4">Cliente</th>
-                          <th className="py-2.5 px-4">Tipo / Modo</th>
-                          <th className="py-2.5 px-4">Resultado</th>
-                          <th className="py-2.5 px-4">Detalhe</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-white/5">
-                        {logs.length === 0 ? (
-                          <tr>
-                            <td colSpan={5} className="py-6 text-center text-gray-400">
-                              Nenhum processamento registrado ainda.
-                            </td>
-                          </tr>
-                        ) : (
-                          logs.map((l) => (
-                            <tr key={l.id}>
-                              <td className="py-2.5 px-4 text-gray-400 tabular-nums whitespace-nowrap">
-                                {l.timestamp ? new Date(l.timestamp).toLocaleString('pt-BR') : '-'}
-                              </td>
-                              <td className="py-2.5 px-4 font-semibold text-white">
-                                {l.clientName}
-                              </td>
-                              <td className="py-2.5 px-4 text-gray-300">
-                                {l.messageType} · {l.mode === 'simulacao' ? 'Simulação' : 'Produção'}
-                              </td>
-                              <td className="py-2.5 px-4">
-                                <span
-                                  className={`px-2 py-0.5 rounded-full font-semibold ${
-                                    l.outcome === 'sucesso'
-                                      ? 'bg-emerald-500/15 text-emerald-400'
-                                      : l.outcome === 'falha'
-                                        ? 'bg-red-500/15 text-red-400'
-                                        : 'bg-white/10 text-gray-400'
-                                  }`}
-                                >
-                                  {l.outcome}
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-4 text-gray-300">{l.detail}</td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
-
           {/* ABA: EMPRESAS & ACESSOS */}
           {activeTab === 'empresas' && !isSecondary && isOwnerRole && (
             <div id="tab-empresas" className="admin-tab space-y-6 fade-in">
@@ -5361,32 +5031,6 @@ export function AdminPanel({
         }}
       />
 
-      <StaffAccountModal
-        isOpen={staffModalOpen}
-        editingUser={editingStaffUser}
-        barbers={state.barbers}
-        onClose={() => {
-          setStaffModalOpen(false);
-          setEditingStaffUser(null);
-        }}
-        onSave={async (data) => {
-          const ok = await onSaveStaffUser(data);
-          if (ok) {
-            setStaffModalOpen(false);
-            setEditingStaffUser(null);
-          }
-        }}
-      />
-
-      <ResetPasswordModal
-        user={resetPasswordUser}
-        onClose={() => setResetPasswordUser(null)}
-        onConfirm={async (userId, newPassword) => {
-          await onResetStaffPassword(userId, newPassword);
-          setResetPasswordUser(null);
-        }}
-      />
-
       <ClientModal
         isOpen={clientModalOpen}
         editingClient={editingClient}
@@ -5430,6 +5074,33 @@ export function AdminPanel({
           onSaveAbsence(absence, isEdit);
           setAbsenceModalOpen(false);
         }}
+      />
+
+      <BarberAppOnboardingModal
+        isOpen={onboardingOpen}
+        state={state}
+        onSkipAll={handleSkipAllTutorial}
+        onStartFieldTour={handleStartFieldTour}
+        onSaveShopStep={(updatedSettings) => {
+          onSaveSettings(updatedSettings);
+        }}
+        onSaveServiceStep={(srv, isEdit) => {
+          onSaveService(srv, isEdit);
+        }}
+        onSaveBarberStep={async (data) => {
+          await onSaveBarber(data);
+        }}
+      />
+
+      <BarberAppFieldTourOverlay
+        isOpen={fieldTourOpen}
+        stepIndex={fieldTourStep}
+        steps={visibleTourSteps}
+        onPrev={() => setFieldTourStep((prev) => Math.max(0, prev - 1))}
+        onNext={() =>
+          setFieldTourStep((prev) => Math.min(visibleTourSteps.length - 1, prev + 1))
+        }
+        onFinish={handleSkipAllTutorial}
       />
     </div>
   );

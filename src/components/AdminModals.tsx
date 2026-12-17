@@ -1534,8 +1534,6 @@ interface BarberModalProps {
     commission: number;
     phone?: string;
     email?: string;
-    username?: string;
-    initialPassword?: string;
   }) => void;
 }
 
@@ -1550,8 +1548,6 @@ export function BarberModal({
   const [commission, setCommission] = useState('50');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
-  const [username, setUsername] = useState('');
-  const [initialPassword, setInitialPassword] = useState('1234');
 
   useEffect(() => {
     if (isOpen) {
@@ -1560,8 +1556,6 @@ export function BarberModal({
       setCommission(editingBarber ? String(editingBarber.commission) : '50');
       setPhone(editingBarber?.phone ? formatPhoneInput(editingBarber.phone) : '');
       setEmail(editingBarber?.email || '');
-      setUsername('');
-      setInitialPassword('1234');
     }
   }, [isOpen, editingBarber]);
 
@@ -1576,8 +1570,6 @@ export function BarberModal({
       commission: parseFloat(commission) || 0,
       phone: phone.trim() || undefined,
       email: email.trim() || undefined,
-      username: !editingBarber && username.trim() ? username.trim().toLowerCase() : undefined,
-      initialPassword: !editingBarber ? initialPassword : undefined,
     });
   };
 
@@ -1603,7 +1595,7 @@ export function BarberModal({
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
             <label htmlFor="brb-name" className="block text-xs text-gray-400 mb-1">
-              Nome do Profissional *
+              Nome *
             </label>
             <input
               type="text"
@@ -1618,7 +1610,7 @@ export function BarberModal({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label htmlFor="brb-role" className="block text-xs text-gray-400 mb-1">
-                Especialidade / Cargo *
+                Especialidade *
               </label>
               <input
                 type="text"
@@ -1626,7 +1618,7 @@ export function BarberModal({
                 required
                 value={role}
                 onChange={(e) => setRole(e.target.value)}
-                placeholder="Ex: Mestre Barbeiro"
+                placeholder="Ex: Degradê e Barba"
                 className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white"
               />
             </div>
@@ -1650,7 +1642,7 @@ export function BarberModal({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label htmlFor="brb-phone" className="block text-xs text-gray-400 mb-1">
-                Celular / WhatsApp
+                Celular
               </label>
               <input
                 type="tel"
@@ -1676,42 +1668,6 @@ export function BarberModal({
             </div>
           </div>
 
-          {!editingBarber && (
-            <div className="p-3 rounded-xl bg-[#0B0C0E] border border-white/10 space-y-2.5">
-              <p className="text-[11px] font-semibold text-amber-400">
-                Acesso para tela operacional &ldquo;Meu Dia&rdquo; (opcional)
-              </p>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="brb-username" className="block text-[11px] text-gray-400 mb-1">
-                    Usuário de Login
-                  </label>
-                  <input
-                    type="text"
-                    id="brb-username"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="Ex: joao"
-                    className="w-full bg-[#13151A] border border-white/15 rounded-lg px-3 py-2 text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="brb-pass" className="block text-[11px] text-gray-400 mb-1">
-                    Senha Inicial
-                  </label>
-                  <input
-                    type="password"
-                    id="brb-pass"
-                    value={initialPassword}
-                    onChange={(e) => setInitialPassword(e.target.value)}
-                    placeholder="Mínimo 4 dígitos"
-                    className="w-full bg-[#13151A] border border-white/15 rounded-lg px-3 py-2 text-xs text-white"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
           {editingBarber && (
             <p className="text-[11px] text-gray-400 bg-[#0B0C0E] border border-white/10 rounded-xl p-2.5">
               <i className="fa-solid fa-shield-halved text-emerald-400 mr-1" /> Atendimentos já
@@ -1724,7 +1680,7 @@ export function BarberModal({
             type="submit"
             className="w-full py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
           >
-            Salvar Profissional
+            Salvar Barbeiro
           </button>
         </form>
       </div>

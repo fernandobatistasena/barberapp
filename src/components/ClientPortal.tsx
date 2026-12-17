@@ -25,6 +25,7 @@ import {
   isValidPhoneKey,
   subscribeClientPhoneHistory,
 } from '../services/firestoreSync';
+import { PublicTourModal } from './GuidedTourWizard';
 
 const CLIENT_PHONE_SESSION_KEY = 'fsena_client_phone_session';
 const CLIENT_PHONE_SAVED_KEY = 'fsena_client_phone_saved';
@@ -65,6 +66,7 @@ export function ClientPortal({
     formatPhoneInput(initialSessionPhone || initialSavedPhone)
   );
   const [phoneError, setPhoneError] = useState<string>('');
+  const [tourOpen, setTourOpen] = useState<boolean>(false);
 
   const [portalView, setPortalView] = useState<'booking' | 'history'>('booking');
   const [cloudHistory, setCloudHistory] = useState<ClientHistoryItem[]>([]);
@@ -517,7 +519,17 @@ export function ClientPortal({
             >
               <i className="fa-solid fa-shield-halved" />
               <span className="hidden sm:inline">Área do Barbeiro</span>
-              <span className="sm:hidden">Admin</span>
+              <span className="sm:hidden">Login</span>
+            </button>
+            <button
+              type="button"
+              id="btn-public-tour"
+              onClick={() => setTourOpen(true)}
+              title="Fazer um tour pelo BarberApp"
+              className="px-3 sm:px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 font-semibold text-xs sm:text-sm transition-all flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <i className="fa-solid fa-compass text-amber-400" />
+              <span>Tour</span>
             </button>
           </div>
         </div>
@@ -1253,6 +1265,13 @@ export function ClientPortal({
           </div>
         </div>
       )}
+
+      <PublicTourModal
+        isOpen={tourOpen}
+        shopName={s.name}
+        onClose={() => setTourOpen(false)}
+        onOpenBarberLogin={onRequestBarberArea}
+      />
     </div>
   );
 }

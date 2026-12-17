@@ -796,50 +796,30 @@ export default function App() {
   }): Promise<{ ok: boolean; error?: string }> => {
     const cleanUser = params.username.trim().toLowerCase();
     const current = stateRef.current;
-    const staffList = current.staffUsers || [];
-    const matched = staffList.find(
-      (u) => u.role === params.role && u.username.trim().toLowerCase() === cleanUser
+    const ownerUserMatches =
+      cleanUser === current.settings.adminUser.trim().toLowerCase();
+    const ownerStaffDoc = (current.staffUsers || []).find(
+      (u) => u.role === 'proprietario' && u.username.trim().toLowerCase() === cleanUser
     );
 
-    const legacyOwnerMatches =
-      params.role === 'proprietario' &&
-      cleanUser === current.settings.adminUser.trim().toLowerCase();
-
-    if (!matched && !legacyOwnerMatches) {
-      return { ok: false, error: 'Usuário não encontrado para o perfil selecionado.' };
+    if (!ownerUserMatches && !ownerStaffDoc) {
+      return { ok: false, error: 'Usuário do proprietário não encontrado.' };
     }
 
-    if (matched && !matched.active) {
+    if (ownerStaffDoc && !ownerStaffDoc.active) {
       return {
         ok: false,
-        error: 'Este acesso está desativado. Solicite liberação ao proprietário.',
+        error: 'Este acesso está desativado. Entre em contato com o suporte.',
       };
     }
 
     let valid = false;
-    if (matched) {
-      if (matched.passwordHash) {
-        valid = await verifyStaffPassword(params.password, matched.passwordHash);
-        if (!valid && legacyOwnerMatches && params.password === current.settings.adminPass) {
-          valid = true;
-        }
-      } else {
-        valid =
-          params.password === '1234' ||
-          (legacyOwnerMatches && params.password === current.settings.adminPass);
-        if (valid) {
-          const upgradedHash = await hashStaffPassword(params.password);
-          const upgradedUser: StaffUserItem = { ...matched, passwordHash: upgradedHash };
-          updateState((prev) => ({
-            ...prev,
-            staffUsers: (prev.staffUsers || []).map((u) =>
-              u.id === matched.id ? upgradedUser : u
-            ),
-          }));
-        }
-      }
-    } else if (legacyOwnerMatches) {
-      valid = params.password === current.settings.adminPass;
+    if (ownerUserMatches && params.password === current.settings.adminPass) {
+      valid = true;
+    } else if (ownerStaffDoc?.passwordHash) {
+      valid = await verifyStaffPassword(params.password, ownerStaffDoc.passwordHash);
+    } else if (ownerStaffDoc && !ownerStaffDoc.passwordHash && params.password === '1234') {
+      valid = true;
     }
 
     if (!valid) {
@@ -847,11 +827,10 @@ export default function App() {
     }
 
     const sessionObj: StaffSession = {
-      userId: matched?.id || 'legacy_admin',
-      name: matched?.name || current.settings.adminUser,
+      userId: ownerStaffDoc?.id || 'owner_admin',
+      name: ownerStaffDoc?.name || current.settings.adminUser || 'Proprietário',
       username: cleanUser,
-      role: params.role,
-      barberId: matched?.barberId,
+      role: 'proprietario',
     };
 
     setStaffSession(sessionObj);
@@ -867,7 +846,7 @@ export default function App() {
     safeSession.set(AUTH_KEY, 'true');
     setLoginModalOpen(false);
     setViewMode('admin');
-    showToast(`Bem-vindo(a), ${sessionObj.name}!`);
+    showToast('Bem-vindo ao BarberApp!');
     return { ok: true };
   };
 
@@ -1731,8 +1710,6 @@ export default function App() {
     commission: number;
     phone?: string;
     email?: string;
-    username?: string;
-    initialPassword?: string;
   }) => {
     const existing = data.id
       ? stateRef.current.barbers.find((b) => b.id === data.id)
@@ -1756,61 +1733,22 @@ export default function App() {
           email: data.email,
         };
 
-    let createdStaffUser: StaffUserItem | null = null;
-    if (!existing && data.username && data.initialPassword) {
-      const cleanUname = data.username.trim().toLowerCase();
-      const duplicate = (stateRef.current.staffUsers || []).some(
-        (u) => u.username.toLowerCase() === cleanUname
-      );
-      if (!duplicate) {
-        const hash = await hashStaffPassword(data.initialPassword);
-        createdStaffUser = {
-          id: 'st_' + Date.now(),
-          name: data.name,
-          username: cleanUname,
-          passwordHash: hash,
-          role: 'barbeiro',
-          active: true,
-          barberId: barberObj.id,
-          email: data.email,
-        };
-      }
-    }
-
     updateState((prev) => ({
       ...prev,
       barbers: data.id
         ? prev.barbers.map((b) => (b.id === data.id ? barberObj : b))
         : [...prev.barbers, barberObj],
-      staffUsers: createdStaffUser
-        ? [...(prev.staffUsers || []), createdStaffUser]
-        : prev.staffUsers,
     }));
 
     if (isCloudAdmin) {
       const tenantId = activeTenantIdRef.current;
-      const ops: Parameters<typeof commitOperationsInBatches>[0] = [
-        {
-          type: 'set',
-          path: tenantDocPath(tenantId, `barbers/${barberObj.id}`),
-          data: serializeBarber(barberObj),
-        },
-      ];
-      if (createdStaffUser) {
-        ops.push({
-          type: 'set',
-          path: tenantDocPath(tenantId, `staff_users/${createdStaffUser.id}`),
-          data: serializeStaffUser(createdStaffUser),
-        });
-      }
-      void commitOperationsInBatches(ops);
+      void writeSingleDoc(
+        tenantDocPath(tenantId, `barbers/${barberObj.id}`),
+        serializeBarber(barberObj)
+      );
     }
 
-    showToast(
-      createdStaffUser
-        ? 'Profissional e acesso de login criados com sucesso!'
-        : 'Profissional salvo com sucesso!'
-    );
+    showToast('Barbeiro salvo com sucesso!');
   };
 
   const handleSaveBarberSchedule = (barberId: string, workHours: DayHours[]) => {
@@ -3106,12 +3044,8 @@ export default function App() {
     showToast('Configurações da barbearia salvas!');
   };
 
-  const resolvedStaffRole: StaffRole = isCloudAdmin
-    ? accessProfile?.role === 'secundario'
-      ? 'recepcionista'
-      : 'proprietario'
-    : staffSession?.role || 'proprietario';
-  const resolvedBarberId = isCloudAdmin ? undefined : staffSession?.barberId;
+  const resolvedStaffRole: StaffRole = 'proprietario';
+  const resolvedBarberId = undefined;
   const resolvedUserDisplayName = isCloudAdmin
     ? firebaseUser?.email || accessProfile?.email || 'Conta Google'
     : staffSession?.name || state.settings.adminUser;

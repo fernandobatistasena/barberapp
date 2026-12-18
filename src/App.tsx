@@ -65,10 +65,12 @@ import {
   deleteCompanyFromCloud,
   deleteSingleDoc,
   getClientHistoryPath,
+  getUserOnboardingStatus,
   isValidPhoneKey,
   PublicBookingDoc,
   PublicCancellationDoc,
   sanitizeFirestoreId,
+  saveUserOnboardingStatus,
   seedCloudFromState,
   serializeAbsence,
   serializeAppointment,
@@ -98,6 +100,7 @@ import { ToastContainer } from './components/ToastContainer';
 import { ClientPortal } from './components/ClientPortal';
 import { LoginModal } from './components/LoginModal';
 import { AdminPanel } from './components/AdminPanel';
+import { getEmailOnboardingStorageKey } from './components/GuidedTourWizard';
 
 const ACTIVE_TENANT_SESSION_KEY = 'fsena_active_tenant_id';
 
@@ -179,6 +182,10 @@ export default function App() {
   const [viewMode, setViewMode] = useState<'client' | 'admin'>('client');
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [needsEmailOnboarding, setNeedsEmailOnboarding] = useState<boolean>(false);
+  const [onboardingProfileName, setOnboardingProfileName] = useState<string>('');
+  const [onboardingProfilePhone, setOnboardingProfilePhone] = useState<string>('');
+  const checkedOnboardingEmailRef = useRef<string | null>(null);
   const processingBookingIdsRef = useRef<Set<string>>(new Set());
   const processingCancellationIdsRef = useRef<Set<string>>(new Set());
 
@@ -222,6 +229,40 @@ export default function App() {
     document.title = `${state.settings.name} — Agendamento & Gestão`;
   }, [state.settings.name]);
 
+  const evaluateEmailOnboarding = useCallback(
+    async (user: User, access: AccessSessionInfo) => {
+      const emailLower = (user.email || access.email || '').trim().toLowerCase();
+      if (!emailLower) return;
+      if (checkedOnboardingEmailRef.current === emailLower) return;
+      checkedOnboardingEmailRef.current = emailLower;
+
+      const cacheKey = getEmailOnboardingStorageKey(emailLower);
+      const fallbackName =
+        user.displayName ||
+        (access.name && access.name.toLowerCase() !== emailLower.split('@')[0] ? access.name : '') ||
+        '';
+      try {
+        const status = await getUserOnboardingStatus(emailLower);
+        if (status && status.completed) {
+          safeStorage.set(cacheKey, '1');
+          setNeedsEmailOnboarding(false);
+          setOnboardingProfileName(status.ownerName || fallbackName);
+          setOnboardingProfilePhone(status.phone || '');
+        } else {
+          setOnboardingProfileName(status?.ownerName || fallbackName);
+          setOnboardingProfilePhone(status?.phone || stateRef.current.settings.phone || '');
+          setNeedsEmailOnboarding(true);
+        }
+      } catch {
+        const localSeen = safeStorage.get(cacheKey) === '1';
+        setOnboardingProfileName(fallbackName);
+        setOnboardingProfilePhone(stateRef.current.settings.phone || '');
+        setNeedsEmailOnboarding(!localSeen);
+      }
+    },
+    []
+  );
+
   // Listen to Firebase Auth session & resolve role/company access
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
@@ -237,9 +278,11 @@ export default function App() {
             if (access.role !== 'master') {
               applyActiveTenant(access.companyId);
             }
+            void evaluateEmailOnboarding(user, access);
           } else {
             setAccessProfile(null);
             setIsCloudAdmin(false);
+            setNeedsEmailOnboarding(false);
           }
         } catch {
           setAccessProfile(null);
@@ -248,11 +291,13 @@ export default function App() {
       } else {
         setAccessProfile(null);
         setIsCloudAdmin(false);
+        checkedOnboardingEmailRef.current = null;
+        setNeedsEmailOnboarding(false);
       }
       setAuthReady(true);
     });
     return unsub;
-  }, [applyActiveTenant]);
+  }, [applyActiveTenant, evaluateEmailOnboarding]);
 
   // Subscribe to companies & Gmail access list based on current user role
   useEffect(() => {
@@ -654,6 +699,7 @@ export default function App() {
       if (access.role !== 'master') {
         applyActiveTenant(access.companyId);
       }
+      void evaluateEmailOnboarding(user, access);
       safeSession.set(AUTH_KEY, 'true');
       safeStorage.set(AUTH_KEY, 'true');
       setLoginModalOpen(false);
@@ -866,6 +912,8 @@ export default function App() {
     setIsCloudAdmin(false);
     setAccessProfile(null);
     setStaffSession(null);
+    checkedOnboardingEmailRef.current = null;
+    setNeedsEmailOnboarding(false);
     safeSession.remove(AUTH_KEY);
     safeStorage.remove(AUTH_KEY);
     safeSession.remove(STAFF_SESSION_KEY);
@@ -3119,6 +3167,53 @@ export default function App() {
           onDeleteCompany={handleDeleteCompany}
           onSaveAccessUser={handleSaveAccessUser}
           onDeleteAccessUser={handleDeleteAccessUser}
+          userDisplayName={onboardingProfileName || firebaseUser?.displayName || accessProfile?.name || null}
+          userPhone={onboardingProfilePhone || state.settings.phone || null}
+          needsFirstLoginOnboarding={needsEmailOnboarding}
+          onSaveFirstLoginContact={async ({ ownerName, phone }) => {
+            setOnboardingProfileName(ownerName);
+            setOnboardingProfilePhone(phone);
+            const emailLower = (firebaseUser?.email || accessProfile?.email || '')
+              .trim()
+              .toLowerCase();
+            if (phone.trim()) {
+              const nextSettings: ShopSettings = {
+                ...stateRef.current.settings,
+                phone: phone.trim(),
+              };
+              updateState((prev) => ({ ...prev, settings: nextSettings }));
+              if (isCloudAdmin) {
+                void writeSingleDoc(
+                  tenantDocPath(activeTenantIdRef.current, 'shop_public/info'),
+                  serializeShopPublic(nextSettings)
+                );
+              }
+            }
+            if (emailLower) {
+              safeStorage.set(getEmailOnboardingStorageKey(emailLower), '1');
+              await saveUserOnboardingStatus({
+                email: emailLower,
+                ownerName,
+                phone,
+                completed: true,
+              });
+            }
+          }}
+          onFinishFirstLoginOnboarding={async () => {
+            setNeedsEmailOnboarding(false);
+            const emailLower = (firebaseUser?.email || accessProfile?.email || '')
+              .trim()
+              .toLowerCase();
+            if (emailLower) {
+              safeStorage.set(getEmailOnboardingStorageKey(emailLower), '1');
+              await saveUserOnboardingStatus({
+                email: emailLower,
+                ownerName: onboardingProfileName || firebaseUser?.displayName || '',
+                phone: onboardingProfilePhone || stateRef.current.settings.phone || '',
+                completed: true,
+              });
+            }
+          }}
         />
       )}
 

@@ -1,19 +1,20 @@
-import React, { useEffect, useState } from 'react';
-import {
-  AdminTab,
-  AppState,
-  BarberItem,
-  ServiceItem,
-  ShopSettings,
-} from '../types/barber';
-import { formatPhoneInput } from '../data/defaultState';
+import React, { useCallback, useEffect, useState } from 'react';
+import { AdminTab } from '../types/barber';
+import { formatPhoneInput, normalizePhoneDigits } from '../data/defaultState';
 
-export function getTutorialStorageKey(tenantId: string): string {
-  return `barberapp_tutorial_done_v1_${tenantId || 'individual'}`;
+export function getEmailOnboardingStorageKey(email?: string | null): string {
+  const clean = String(email || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._%+-@]/g, '_');
+  return `barberapp_onboarding_email_v1_${clean || 'default'}`;
 }
 
 export interface TourFieldStep {
   tab: AdminTab;
+  navSelector: string;
+  actionSelector?: string;
+  actionLabel: string;
   title: string;
   subtitle: string;
   description: string;
@@ -23,637 +24,372 @@ export interface TourFieldStep {
 export const BARBERAPP_FIELD_TOUR_STEPS: TourFieldStep[] = [
   {
     tab: 'dashboard',
+    navSelector: '[data-tab="dashboard"]',
+    actionLabel: 'Menu Dashboard',
     title: '1. Painel Geral (Dashboard)',
     subtitle: 'Visão rápida do dia e do mês',
     description:
-      'Logo ao entrar no BarberApp, acompanhe quantos clientes estão agendados para hoje, o faturamento previsto/recebido e o resumo de atendimentos por profissional.',
+      'Aqui você acompanha em tempo real quantos clientes estão agendados para hoje, o faturamento do dia e o resumo de comissões da equipe.',
     fields: [
-      { label: 'Agendamentos Hoje', tip: 'Total de horários marcados para a data atual.' },
-      { label: 'Faturamento Hoje', tip: 'Soma automática dos atendimentos concluídos e confirmados.' },
-      { label: 'Visão Geral de Comissões', tip: 'Acompanhe os ganhos da equipe por mês selecionado.' },
+      { label: 'Agendamentos Hoje', tip: 'Total de atendimentos previstos para a data atual.' },
+      { label: 'Faturamento Hoje', tip: 'Soma automática dos serviços concluídos e recebidos.' },
+    ],
+  },
+  {
+    tab: 'meu-dia',
+    navSelector: '[data-tab="meu-dia"]',
+    actionLabel: 'Menu Meu Dia',
+    title: '2. Meu Dia Operacional',
+    subtitle: 'Controle rápido da cadeira em 1 clique',
+    description:
+      'Tela prática para o dia a dia: confirme a chegada do cliente, inicie o atendimento, finalize o pagamento ou registre falta sem perder tempo.',
+    fields: [
+      { label: 'Botões de Ação Rápida', tip: 'Cliente Chegou → Iniciar → Concluir e Receber.' },
     ],
   },
   {
     tab: 'agenda',
-    title: '2. Agenda Diária, Semanal e Novo Encaixe',
-    subtitle: 'Organização visual por profissional',
+    navSelector: '[data-tab="agenda"]',
+    actionSelector: '#btn-admin-new-booking',
+    actionLabel: 'Botão + Novo Encaixe',
+    title: '3. Agenda & + Novo Encaixe',
+    subtitle: 'Colunas por barbeiro e proteção contra conflitos',
     description:
-      'Na Agenda você acompanha colunas individuais por barbeiro, alterna para visão Semanal ou Lista e marca chegada, início, conclusão, edição ou falta com 1 clique.',
+      'Veja todos os horários organizados em colunas por profissional ou na visão Semanal. Use o botão piscando em destaque para lançar um novo encaixe manual.',
     fields: [
-      { label: 'Data / Profissional / Status', tip: 'Filtre rapidamente por dia, barbeiro ou situação.' },
-      { label: 'Botões Diária · Semanal · Lista', tip: 'Escolha o melhor modo de visualização da semana.' },
-      { label: 'Botão + Novo Encaixe', tip: 'Adiciona agendamentos manuais evitando conflitos de horário.' },
+      { label: 'Botão + Novo Encaixe', tip: 'Cria agendamentos e sugere horários livres compatíveis.' },
+      { label: 'Diária · Semanal · Lista', tip: 'Alterne a visualização e filtre por profissional.' },
     ],
   },
   {
     tab: 'servicos',
-    title: '3. Catálogo de Serviços & Duração',
-    subtitle: 'Base automática de cálculo de horários',
+    navSelector: '[data-tab="servicos"]',
+    actionSelector: '#btn-tour-new-service',
+    actionLabel: 'Botão + Novo Serviço',
+    title: '4. Catálogo de Serviços & Duração',
+    subtitle: 'A agenda calcula os horários pelos minutos do corte',
     description:
-      'Cada serviço cadastrado define o valor e o tempo em minutos. O sistema cruza automaticamente esses minutos com a agenda para nunca encavalar horários.',
+      'Clique no botão em destaque para cadastrar cortes e combos. A duração em minutos bloqueia automaticamente os horários certos para seus clientes.',
     fields: [
-      { label: 'Nome do Serviço *', tip: 'Ex: Corte Degradê, Barba Completa ou Combo.' },
-      { label: 'Valor (R$) *', tip: 'Preço padrão cobrado no atendimento.' },
-      { label: 'Duração (minutos) *', tip: 'Bloqueia exatamente o tempo certo na grade do cliente.' },
+      { label: 'Nome e Valor (R$)', tip: 'Exibe o catálogo e o preço na tela de agendamento.' },
+      { label: 'Duração (minutos)', tip: 'Impede que um serviço atropele o horário seguinte.' },
     ],
   },
   {
     tab: 'equipe',
-    title: '4. Cadastro de Barbeiros & Jornadas',
-    subtitle: 'Equipe simples e horários sob medida',
+    navSelector: '[data-tab="equipe"]',
+    actionSelector: '#btn-tour-new-barber',
+    actionLabel: 'Botão + Novo Barbeiro',
+    title: '5. Equipe & Jornadas',
+    subtitle: 'Cadastro simples de barbeiros e expediente',
     description:
-      'Cadastre cada barbeiro apenas com seus dados essenciais (Nome, Especialidade, Comissão, Celular e E-mail) e ajuste os dias e horários de trabalho clicando em Jornada.',
+      'Adicione cada profissional com Nome, Especialidade, Comissão, Celular e E-mail, e ajuste os dias e horários individuais clicando em Jornada.',
     fields: [
-      { label: 'Nome & Especialidade *', tip: 'Identifica o profissional para o cliente na escolha online.' },
-      { label: 'Comissão (%) *', tip: 'Percentual calculado automaticamente ao concluir cortes.' },
-      { label: 'Celular & E-mail + Botão Jornada', tip: 'Contatos do barbeiro e expediente individual.' },
+      { label: 'Dados Essenciais', tip: 'Nome, Especialidade, Comissão (%), Celular e E-mail.' },
+      { label: 'Botão Jornada', tip: 'Define horários de abertura, almoço e folgas da semana.' },
     ],
   },
   {
     tab: 'ausencias',
-    title: '5. Ausências, Folgas e Férias',
-    subtitle: 'Bloqueio automático da agenda online',
+    navSelector: '[data-tab="ausencias"]',
+    actionSelector: '#btn-tour-new-absence',
+    actionLabel: 'Botão + Cadastrar Ausência',
+    title: '6. Ausências, Folgas e Férias',
+    subtitle: 'Bloqueio automático na agenda online',
     description:
-      'Vai viajar, folgar ou fechar em um horário específico? Cadastre aqui e os horários somem na hora do portal de agendamento dos clientes.',
+      'Vai viajar ou precisar fechar por algumas horas? Cadastre aqui e os horários indisponíveis desaparecem na hora para os clientes.',
     fields: [
-      { label: 'Profissional & Tipo', tip: 'Escolha um barbeiro ou toda a equipe (Folga, Férias, Bloqueio).' },
-      { label: 'Data Início / Fim & Período', tip: 'Dia inteiro, turno (Manhã/Tarde/Noite) ou faixa personalizada.' },
-      { label: 'Motivo da Ausência *', tip: 'Registrado para histórico e controle interno.' },
+      { label: 'Período ou Faixa de Horário', tip: 'Dia inteiro, Manhã, Tarde, Noite ou horário livre.' },
+      { label: 'Motivo da Ausência', tip: 'Mantém o registro organizado para sua gestão.' },
     ],
   },
   {
     tab: 'clientes',
-    title: '6. Clientes & Histórico Automático',
-    subtitle: 'Reconhecimento automático pelo celular',
+    navSelector: '[data-tab="clientes"]',
+    actionSelector: '#btn-tour-new-client',
+    actionLabel: 'Botão + Novo Cliente',
+    title: '7. Base de Clientes',
+    subtitle: 'Histórico automático pelo número de celular',
     description:
-      'Cada cliente que agenda pelo site entra na sua base com contagem de visitas e telefone. Você também pode cadastrar ou editar manualmente a qualquer momento.',
+      'Todo cliente que agenda entra automaticamente nesta base com telefone, quantidade de visitas e última data atendida.',
     fields: [
-      { label: 'Buscar Cliente', tip: 'Pesquise por nome ou número de WhatsApp.' },
-      { label: 'Botão + Novo Cliente', tip: 'Cadastre nome, celular e observações de preferência.' },
+      { label: 'Busca Rápida', tip: 'Encontre qualquer cliente por nome ou WhatsApp.' },
     ],
   },
   {
     tab: 'financeiro',
-    title: '7. Painel Financeiro & Relatórios',
-    subtitle: 'Controle exclusivo do proprietário',
+    navSelector: '[data-tab="financeiro"]',
+    actionLabel: 'Menu Financeiro',
+    title: '8. Financeiro, Comissões & Relatórios',
+    subtitle: 'Controle completo de entradas, saídas e contas',
     description:
-      'Acompanhe faturamento, ticket médio, comissões, despesas a pagar (com botão de Estorno), saldos bancários e exporte relatórios em CSV.',
+      'Acompanhe faturamento, ticket médio, comissões dos barbeiros, contas a pagar (com opção de Estorno), saldos bancários e exportação em CSV.',
     fields: [
-      { label: 'Filtros por Período, Barbeiro e Pagamento', tip: 'Analise qualquer intervalo de datas.' },
-      { label: 'Contas a Pagar & Estorno', tip: 'Dê baixa escolhendo o banco ou estorne se precisar desfazer.' },
-      { label: 'Relatórios & CSV', tip: 'Exporte fechamentos por dia, pagamento ou profissional.' },
+      { label: 'Filtros e Relatórios CSV', tip: 'Exporte fechamentos por período, pagamento ou profissional.' },
+      { label: 'Contas a Pagar & Estorno', tip: 'Dê baixa escolhendo o banco e estorne se precisar.' },
     ],
   },
   {
     tab: 'empresas',
-    title: '8. Empresas & Acessos + Configurações',
-    subtitle: 'Nuvem, link exclusivo e sua marca',
+    navSelector: '[data-tab="empresas"]',
+    actionLabel: 'Menu Empresas & Acessos',
+    title: '9. Empresas & Acessos',
+    subtitle: 'Bancos isolados e liberação por Gmail',
     description:
-      'Em Empresas & Acessos você libera e-mails Google e copia seu link de agendamento. Em Configurações você altera logomarca, endereço, horários da loja e sua senha de acesso.',
+      'Gerencie ambientes separados na nuvem, copie o link exclusivo da barbearia e libere os e-mails Google que podem acessar o painel.',
     fields: [
-      { label: 'Empresas & Usuários Gmail', tip: 'Gerencie ambientes isolados e e-mails autorizados.' },
-      { label: 'Usuário e Senha do Proprietário', tip: 'Personalize suas credenciais de entrada em Configurações.' },
+      { label: 'Usuários Gmail por Empresa', tip: 'Controle simples de quem acessa sua gestão.' },
+    ],
+  },
+  {
+    tab: 'configuracoes',
+    navSelector: '[data-tab="configuracoes"]',
+    actionLabel: 'Menu Configurações',
+    title: '10. Configurações da Sua Barbearia',
+    subtitle: 'Defina o nome da sua empresa quando estiver pronto!',
+    description:
+      'Assim que escolher o nome oficial da sua barbearia, venha aqui para atualizar Nome, Logomarca, Endereço e Horários de funcionamento.',
+    fields: [
+      { label: 'Nome & Marca da Empresa', tip: 'Aparece instantaneamente na página dos seus clientes.' },
     ],
   },
 ];
 
 interface BarberAppOnboardingModalProps {
   isOpen: boolean;
-  state: AppState;
+  userEmail?: string | null;
+  defaultOwnerName?: string | null;
+  defaultPhone?: string | null;
+  onCompleteRegistration: (data: { ownerName: string; phone: string }) => Promise<void> | void;
   onSkipAll: () => void;
-  onStartFieldTour: () => void;
-  onSaveShopStep: (settings: ShopSettings) => void;
-  onSaveServiceStep: (service: ServiceItem, isEdit: boolean) => void;
-  onSaveBarberStep: (data: {
-    id?: string;
-    name: string;
-    role: string;
-    commission: number;
-    phone?: string;
-    email?: string;
-  }) => Promise<void> | void;
+  onStartSpotlightTour: () => void;
 }
 
 export function BarberAppOnboardingModal({
   isOpen,
-  state,
+  userEmail,
+  defaultOwnerName,
+  defaultPhone,
+  onCompleteRegistration,
   onSkipAll,
-  onStartFieldTour,
-  onSaveShopStep,
-  onSaveServiceStep,
-  onSaveBarberStep,
+  onStartSpotlightTour,
 }: BarberAppOnboardingModalProps) {
-  // 1: Boas-vindas | 2: Barbearia | 3: Serviço | 4: Barbeiro | 5: Mensagem Final
-  const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
-
-  // Step 2: Shop details
-  const [shopName, setShopName] = useState('');
-  const [shopPhone, setShopPhone] = useState('');
-  const [shopCity, setShopCity] = useState('');
-  const [shopSlogan, setShopSlogan] = useState('');
-
-  // Step 3: Initial service
-  const firstService = state.services[0] || null;
-  const [srvName, setSrvName] = useState('');
-  const [srvPrice, setSrvPrice] = useState('');
-  const [srvDuration, setSrvDuration] = useState('30');
-  const [srvDesc, setSrvDesc] = useState('');
-
-  // Step 4: First barber (only Nome, Especialidade, Comissão, Celular, E-mail)
-  const firstBarber: BarberItem | null = state.barbers[0] || null;
-  const [barberName, setBarberName] = useState('');
-  const [barberRole, setBarberRole] = useState('');
-  const [barberCommission, setBarberCommission] = useState('50');
-  const [barberPhone, setBarberPhone] = useState('');
-  const [barberEmail, setBarberEmail] = useState('');
-  const [savingStep, setSavingStep] = useState(false);
+  // 1: Cadastro Inicial (Nome + Telefone) | 2: Boas-vindas ao BarberApp
+  const [step, setStep] = useState<1 | 2>(1);
+  const [ownerName, setOwnerName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       setStep(1);
-      setShopName(state.settings.name || 'Minha Barbearia');
-      setShopPhone(state.settings.phone || '');
-      setShopCity(state.settings.city || '');
-      setShopSlogan(state.settings.slogan || '');
-
-      const s0 = state.services[0];
-      setSrvName(s0 ? s0.name : 'Corte Degradê / Social');
-      setSrvPrice(s0 ? String(s0.price) : '40');
-      setSrvDuration(s0 ? String(s0.duration) : '30');
-      setSrvDesc(s0 ? s0.desc : 'Acabamento na navalha e finalização.');
-
-      const b0 = state.barbers[0];
-      setBarberName(b0 ? b0.name : '');
-      setBarberRole(b0 ? b0.role : 'Barbeiro');
-      setBarberCommission(b0 ? String(b0.commission) : '50');
-      setBarberPhone(b0?.phone ? formatPhoneInput(b0.phone) : '');
-      setBarberEmail(b0?.email || '');
-      setSavingStep(false);
+      setOwnerName(defaultOwnerName || '');
+      setPhone(defaultPhone ? formatPhoneInput(defaultPhone) : '');
+      setErrorMsg('');
+      setSaving(false);
     }
-  }, [isOpen, state.settings, state.services, state.barbers]);
+  }, [isOpen, defaultOwnerName, defaultPhone]);
 
   if (!isOpen) return null;
 
-  const progressPct = step * 20;
+  const firstName = ownerName.trim().split(/\s+/)[0] || '';
 
-  const handleSaveShopAndNext = (e: React.FormEvent) => {
+  const handleSubmitStep1 = async (e: React.FormEvent) => {
     e.preventDefault();
-    onSaveShopStep({
-      ...state.settings,
-      name: shopName.trim() || state.settings.name,
-      phone: shopPhone.trim(),
-      city: shopCity.trim(),
-      slogan: shopSlogan.trim(),
-    });
-    setStep(3);
-  };
+    const cleanName = ownerName.trim();
+    const cleanDigits = normalizePhoneDigits(phone);
 
-  const handleSaveServiceAndNext = (e: React.FormEvent) => {
-    e.preventDefault();
-    const isEdit = Boolean(firstService);
-    onSaveServiceStep(
-      {
-        id: firstService ? firstService.id : `s${Date.now()}`,
-        name: srvName.trim() || 'Corte Padrão',
-        price: parseFloat(srvPrice) || 0,
-        duration: Math.max(5, parseInt(srvDuration, 10) || 30),
-        desc: srvDesc.trim(),
-      },
-      isEdit
-    );
-    setStep(4);
-  };
+    if (cleanName.length < 2) {
+      setErrorMsg('Por favor, informe seu nome.');
+      return;
+    }
+    if (cleanDigits.length < 10) {
+      setErrorMsg('Por favor, informe um telefone / WhatsApp válido com DDD.');
+      return;
+    }
 
-  const handleSaveBarberAndNext = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingStep(true);
+    setErrorMsg('');
+    setSaving(true);
     try {
-      await onSaveBarberStep({
-        id: firstBarber?.id,
-        name: barberName.trim() || 'Barbeiro Principal',
-        role: barberRole.trim() || 'Barbeiro',
-        commission: parseFloat(barberCommission) || 50,
-        phone: barberPhone.trim() || undefined,
-        email: barberEmail.trim() || undefined,
+      await onCompleteRegistration({
+        ownerName: cleanName,
+        phone: formatPhoneInput(phone),
       });
-      setStep(5);
+      setStep(2);
     } finally {
-      setSavingStep(false);
+      setSaving(false);
     }
   };
 
   return (
     <div
       id="modal-barberapp-onboarding"
-      className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-[75] bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
     >
-      <div className="card-surface rounded-2xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-amber-500/40 fade-in space-y-6 max-h-[94vh] overflow-y-auto">
-        {/* Topo + Barra de Progresso */}
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl gold-gradient text-black flex items-center justify-center font-bold shrink-0">
-                <i className="fa-solid fa-scissors" />
-              </div>
-              <div>
-                <span className="text-[11px] uppercase tracking-wider font-bold text-amber-400 block">
-                  BarberApp · Passo {step} de 5
-                </span>
-                <p className="text-xs text-gray-400">Configuração Guiada Inicial</p>
-              </div>
+      <div className="card-surface rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl border border-amber-500/40 fade-in space-y-6 relative overflow-hidden">
+        {/* Glow decorativo */}
+        <div className="pointer-events-none absolute -top-24 -right-24 w-48 h-48 rounded-full bg-amber-500/15 blur-3xl" />
+
+        {/* Cabeçalho */}
+        <div className="flex items-center justify-between gap-3 relative">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl gold-gradient text-black flex items-center justify-center font-bold shadow-md shadow-amber-500/20 shrink-0">
+              <i className="fa-solid fa-scissors" />
             </div>
-            <button
-              type="button"
-              onClick={onSkipAll}
-              className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-semibold text-gray-300 hover:text-white transition cursor-pointer whitespace-nowrap"
-            >
-              Pular Tutorial
-            </button>
+            <div>
+              <span className="text-[11px] uppercase tracking-wider font-bold text-amber-400 block">
+                BarberApp · Primeiro Acesso ({step}/2)
+              </span>
+              <p className="text-xs text-gray-400">
+                {step === 1 ? 'Seu cadastro inicial' : 'Tudo pronto para começar'}
+              </p>
+            </div>
           </div>
-          <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
-            <div
-              className="h-full gold-gradient transition-all duration-300"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
+          <button
+            type="button"
+            onClick={onSkipAll}
+            className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-semibold text-gray-300 hover:text-white transition cursor-pointer"
+          >
+            Pular
+          </button>
         </div>
 
-        {/* ETAPA 1: BOAS-VINDAS */}
+        {/* Barra de Progresso */}
+        <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+          <div
+            className="h-full gold-gradient transition-all duration-300"
+            style={{ width: step === 1 ? '50%' : '100%' }}
+          />
+        </div>
+
+        {/* ETAPA 1: SOMENTE NOME + TELEFONE */}
         {step === 1 && (
-          <div className="space-y-5 fade-in">
-            <div className="rounded-2xl bg-gradient-to-br from-amber-500/20 via-amber-500/5 to-transparent border border-amber-500/30 p-5 sm:p-6 space-y-3">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/20 text-amber-300 text-xs font-bold">
-                <i className="fa-solid fa-sparkles" /> Seja muito bem-vindo!
+          <form onSubmit={(e) => void handleSubmitStep1(e)} className="space-y-4 fade-in">
+            <div>
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+                Que bom ter você por aqui!
+              </h2>
+              <p className="text-xs sm:text-sm text-gray-400 mt-1">
+                Para personalizar seu acesso inicial ao <strong className="text-amber-400">BarberApp</strong>, confirme apenas seu nome e telefone.
+              </p>
+            </div>
+
+            {userEmail && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center gap-2.5 text-xs text-emerald-300">
+                <i className="fa-brands fa-google text-emerald-400 shrink-0" />
+                <span className="truncate">
+                  E-mail conectado: <strong className="text-white">{userEmail}</strong>
+                </span>
+              </div>
+            )}
+
+            <div className="space-y-3.5">
+              <div>
+                <label
+                  htmlFor="onb-owner-name"
+                  className="block text-xs font-semibold text-gray-300 mb-1.5"
+                >
+                  Seu Nome Completo *
+                </label>
+                <input
+                  id="onb-owner-name"
+                  type="text"
+                  required
+                  autoFocus
+                  value={ownerName}
+                  onChange={(e) => {
+                    setOwnerName(e.target.value);
+                    if (errorMsg) setErrorMsg('');
+                  }}
+                  placeholder="Digite seu nome"
+                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-amber-500"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="onb-owner-phone"
+                  className="block text-xs font-semibold text-gray-300 mb-1.5"
+                >
+                  Seu Telefone / WhatsApp *
+                </label>
+                <input
+                  id="onb-owner-phone"
+                  type="tel"
+                  required
+                  value={phone}
+                  onChange={(e) => {
+                    setPhone(formatPhoneInput(e.target.value));
+                    if (errorMsg) setErrorMsg('');
+                  }}
+                  placeholder="(38) 99999-9999"
+                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-amber-500"
+                />
+              </div>
+            </div>
+
+            {errorMsg && (
+              <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-xl px-3.5 py-2.5">
+                {errorMsg}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="w-full py-3.5 px-6 rounded-xl gold-gradient text-black font-bold text-sm shadow-lg shadow-amber-500/20 hover:brightness-110 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              <span>{saving ? 'Salvando...' : 'Continuar para Boas-Vindas'}</span>
+              <i className="fa-solid fa-arrow-right" />
+            </button>
+          </form>
+        )}
+
+        {/* ETAPA 2: BOAS-VINDAS CALOROSA AO BARBERAPP */}
+        {step === 2 && (
+          <div className="space-y-5 fade-in text-center">
+            <div className="relative mx-auto w-16 h-16">
+              <span className="absolute inset-0 rounded-2xl bg-amber-400/30 animate-ping" />
+              <div className="relative w-16 h-16 rounded-2xl gold-gradient text-black flex items-center justify-center text-2xl shadow-lg shadow-amber-500/30">
+                <i className="fa-solid fa-heart" />
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold">
+                <i className="fa-solid fa-check" /> Cadastro concluído!
               </span>
               <h2 className="font-display text-2xl sm:text-3xl font-bold text-white leading-tight">
-                Bem-vindo ao <span className="text-amber-400">BarberApp</span>!
+                Bem-vindo ao <span className="text-amber-400">BarberApp</span>
+                {firstName ? `, ${firstName}` : ''}!
               </h2>
-              <p className="text-sm text-gray-200 leading-relaxed">
-                Preparamos este guia rápido para deixar sua barbearia pronta para receber
-                agendamentos em poucos instantes. Em 3 passinhos simples você confere os dados da
-                loja, seu serviço principal e seu primeiro profissional — e depois fazemos um tour
-                rápido pelos campos do sistema!
+            </div>
+
+            <div className="rounded-2xl bg-[#0B0C0E] border border-amber-500/25 p-5 text-xs sm:text-sm text-gray-200 leading-relaxed space-y-2.5 text-left">
+              <p>
+                Obrigado de coração por escolher o <strong className="text-amber-400">BarberApp</strong>!
+                Cada corte transforma o dia dos seus clientes, e este sistema nasceu para ajudar você a cuidar da sua barbearia e da sua agenda com leveza, clareza e praticidade.
+              </p>
+              <p className="text-emerald-300 font-medium">
+                Ainda não definiu o nome da sua empresa? Sem problema! Quando escolher, é só atualizar em <strong>Configurações</strong>. Agora vamos dar um passeio rápido piscando nos botões principais para você dominar tudo em 1 minuto!
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div className="p-3.5 rounded-xl bg-[#0B0C0E] border border-white/10 space-y-1">
-                <i className="fa-solid fa-calendar-check text-amber-400 text-base" />
-                <p className="font-bold text-white">Agenda Inteligente</p>
-                <p className="text-gray-400">Calcula horários livres pela duração de cada corte.</p>
-              </div>
-              <div className="p-3.5 rounded-xl bg-[#0B0C0E] border border-white/10 space-y-1">
-                <i className="fa-solid fa-users text-emerald-400 text-base" />
-                <p className="font-bold text-white">Equipe &amp; Clientes</p>
-                <p className="text-gray-400">Histórico por celular, folgas e jornadas sob controle.</p>
-              </div>
-              <div className="p-3.5 rounded-xl bg-[#0B0C0E] border border-white/10 space-y-1">
-                <i className="fa-solid fa-wallet text-sky-400 text-base" />
-                <p className="font-bold text-white">Caixa &amp; Lucro Real</p>
-                <p className="text-gray-400">Comissões, contas bancárias e relatórios em 1 clique.</p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-              <button
-                type="button"
-                onClick={onStartFieldTour}
-                className="text-xs font-semibold text-amber-400 hover:underline cursor-pointer"
-              >
-                Ir direto para o Tour pelos Campos →
-              </button>
-              <button
-                type="button"
-                onClick={() => setStep(2)}
-                className="px-6 py-3 rounded-xl gold-gradient text-black font-bold text-sm shadow-lg shadow-amber-500/20 hover:brightness-110 transition flex items-center gap-2 cursor-pointer ml-auto"
-              >
-                Começar Cadastro Prévio <i className="fa-solid fa-arrow-right" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* ETAPA 2: CADASTRO PRÉVIO DA BARBEARIA */}
-        {step === 2 && (
-          <form onSubmit={handleSaveShopAndNext} className="space-y-4 fade-in">
-            <div>
-              <h3 className="text-lg font-bold text-white">1. Dados da Sua Barbearia</h3>
-              <p className="text-xs text-gray-400 mt-0.5">
-                Essas informações aparecem no topo da página de agendamento para os clientes.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2">
-                <label htmlFor="onb-shop-name" className="block text-xs font-semibold text-gray-300 mb-1">
-                  Nome da Barbearia *
-                </label>
-                <input
-                  id="onb-shop-name"
-                  type="text"
-                  required
-                  value={shopName}
-                  onChange={(e) => setShopName(e.target.value)}
-                  placeholder="Ex: Barbearia Estilo Premium"
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
-              <div>
-                <label htmlFor="onb-shop-phone" className="block text-xs font-semibold text-gray-300 mb-1">
-                  WhatsApp da Barbearia
-                </label>
-                <input
-                  id="onb-shop-phone"
-                  type="text"
-                  value={shopPhone}
-                  onChange={(e) => setShopPhone(e.target.value)}
-                  placeholder="5538999999999"
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
-              <div>
-                <label htmlFor="onb-shop-city" className="block text-xs font-semibold text-gray-300 mb-1">
-                  Cidade
-                </label>
-                <input
-                  id="onb-shop-city"
-                  type="text"
-                  value={shopCity}
-                  onChange={(e) => setShopCity(e.target.value)}
-                  placeholder="Ex: Montes Claros"
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label htmlFor="onb-shop-slogan" className="block text-xs font-semibold text-gray-300 mb-1">
-                  Slogan / Descrição Curta
-                </label>
-                <input
-                  id="onb-shop-slogan"
-                  type="text"
-                  value={shopSlogan}
-                  onChange={(e) => setShopSlogan(e.target.value)}
-                  placeholder="Cortes clássicos, degradê e barboterapia"
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between pt-2">
-              <button
-                type="button"
-                onClick={() => setStep(1)}
-                className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
-              >
-                <i className="fa-solid fa-arrow-left mr-1.5" /> Voltar
-              </button>
-              <button
-                type="submit"
-                className="px-6 py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
-              >
-                Salvar e Avançar <i className="fa-solid fa-arrow-right ml-1.5" />
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* ETAPA 3: SERVIÇO PRINCIPAL */}
-        {step === 3 && (
-          <form onSubmit={handleSaveServiceAndNext} className="space-y-4 fade-in">
-            <div>
-              <h3 className="text-lg font-bold text-white">2. Serviço Principal</h3>
-              <p className="text-xs text-gray-400 mt-0.5">
-                Ajuste ou confirme seu principal serviço. Depois você pode adicionar quantos quiser na aba Serviços.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2">
-                <label htmlFor="onb-srv-name" className="block text-xs font-semibold text-gray-300 mb-1">
-                  Nome do Serviço *
-                </label>
-                <input
-                  id="onb-srv-name"
-                  type="text"
-                  required
-                  value={srvName}
-                  onChange={(e) => setSrvName(e.target.value)}
-                  placeholder="Ex: Corte Degradê / Social"
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
-              <div>
-                <label htmlFor="onb-srv-price" className="block text-xs font-semibold text-gray-300 mb-1">
-                  Valor (R$) *
-                </label>
-                <input
-                  id="onb-srv-price"
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  required
-                  value={srvPrice}
-                  onChange={(e) => setSrvPrice(e.target.value)}
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
-              <div>
-                <label htmlFor="onb-srv-dur" className="block text-xs font-semibold text-gray-300 mb-1">
-                  Duração (minutos) *
-                </label>
-                <input
-                  id="onb-srv-dur"
-                  type="number"
-                  min={5}
-                  step={5}
-                  required
-                  value={srvDuration}
-                  onChange={(e) => setSrvDuration(e.target.value)}
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label htmlFor="onb-srv-desc" className="block text-xs font-semibold text-gray-300 mb-1">
-                  Descrição
-                </label>
-                <input
-                  id="onb-srv-desc"
-                  type="text"
-                  value={srvDesc}
-                  onChange={(e) => setSrvDesc(e.target.value)}
-                  placeholder="Detalhes do atendimento"
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between pt-2">
-              <button
-                type="button"
-                onClick={() => setStep(2)}
-                className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
-              >
-                <i className="fa-solid fa-arrow-left mr-1.5" /> Voltar
-              </button>
-              <button
-                type="submit"
-                className="px-6 py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
-              >
-                Salvar e Avançar <i className="fa-solid fa-arrow-right ml-1.5" />
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* ETAPA 4: CADASTRO DO BARBEIRO */}
-        {step === 4 && (
-          <form onSubmit={(e) => void handleSaveBarberAndNext(e)} className="space-y-4 fade-in">
-            <div>
-              <h3 className="text-lg font-bold text-white">3. Cadastro do Barbeiro</h3>
-              <p className="text-xs text-gray-400 mt-0.5">
-                Informe os dados do profissional que vai aparecer para seus clientes agendarem.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2">
-                <label htmlFor="onb-brb-name" className="block text-xs font-semibold text-gray-300 mb-1">
-                  Nome *
-                </label>
-                <input
-                  id="onb-brb-name"
-                  type="text"
-                  required
-                  value={barberName}
-                  onChange={(e) => setBarberName(e.target.value)}
-                  placeholder="Ex: Fábio Sena"
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
-              <div>
-                <label htmlFor="onb-brb-role" className="block text-xs font-semibold text-gray-300 mb-1">
-                  Especialidade *
-                </label>
-                <input
-                  id="onb-brb-role"
-                  type="text"
-                  required
-                  value={barberRole}
-                  onChange={(e) => setBarberRole(e.target.value)}
-                  placeholder="Ex: Degradê e Barba"
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
-              <div>
-                <label htmlFor="onb-brb-comm" className="block text-xs font-semibold text-gray-300 mb-1">
-                  Comissão (%) *
-                </label>
-                <input
-                  id="onb-brb-comm"
-                  type="number"
-                  step="0.5"
-                  min={0}
-                  max={100}
-                  required
-                  value={barberCommission}
-                  onChange={(e) => setBarberCommission(e.target.value)}
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
-              <div>
-                <label htmlFor="onb-brb-phone" className="block text-xs font-semibold text-gray-300 mb-1">
-                  Celular
-                </label>
-                <input
-                  id="onb-brb-phone"
-                  type="tel"
-                  value={barberPhone}
-                  onChange={(e) => setBarberPhone(formatPhoneInput(e.target.value))}
-                  placeholder="(38) 99999-9999"
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
-              <div>
-                <label htmlFor="onb-brb-email" className="block text-xs font-semibold text-gray-300 mb-1">
-                  E-mail
-                </label>
-                <input
-                  id="onb-brb-email"
-                  type="email"
-                  value={barberEmail}
-                  onChange={(e) => setBarberEmail(e.target.value)}
-                  placeholder="barbeiro@email.com"
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between pt-2">
-              <button
-                type="button"
-                onClick={() => setStep(3)}
-                className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
-              >
-                <i className="fa-solid fa-arrow-left mr-1.5" /> Voltar
-              </button>
-              <button
-                type="submit"
-                disabled={savingStep}
-                className="px-6 py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer disabled:opacity-60"
-              >
-                {savingStep ? 'Salvando...' : 'Finalizar Cadastro Prévio'}{' '}
-                <i className="fa-solid fa-check ml-1.5" />
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* ETAPA 5: MENSAGEM FINAL INSPIRADORA */}
-        {step === 5 && (
-          <div className="space-y-5 fade-in text-center">
-            <div className="w-16 h-16 rounded-2xl gold-gradient text-black flex items-center justify-center text-3xl mx-auto shadow-lg shadow-amber-500/25">
-              <i className="fa-solid fa-heart" />
-            </div>
-
-            <div className="space-y-3">
-              <span className="inline-block px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold">
-                Tudo pronto para brilhar!
-              </span>
-              <h2 className="font-display text-2xl sm:text-3xl font-bold text-white">
-                Obrigado de coração por usar o <span className="text-amber-400">BarberApp</span>!
-              </h2>
-              <div className="rounded-2xl bg-[#0B0C0E] border border-amber-500/30 p-5 text-sm text-gray-200 leading-relaxed space-y-2.5 text-left">
-                <p>
-                  Sabemos o quanto o seu trabalho transforma a autoestima de cada cliente que se senta
-                  na sua cadeira — e cada corte carrega dedicação, talento e história.
-                </p>
-                <p>
-                  O <strong className="text-amber-400">BarberApp</strong> nasce para caminhar junto
-                  com você todos os dias: organizando sua agenda sem sufoco, protegendo seu tempo,
-                  cuidando do controle dos horários, das comissões e de todo o financeiro da sua
-                  barbearia com clareza e leveza.
-                </p>
-                <p className="text-emerald-300 font-semibold">
-                  Desejamos cadeiras sempre cheias, clientes encantados e muito sucesso na gestão da
-                  sua barbearia. Conte com o BarberApp em cada conquista!
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-3 pt-2">
+            <div className="flex flex-col sm:flex-row gap-3 pt-1">
               <button
                 type="button"
                 onClick={onSkipAll}
-                className="flex-1 py-3 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-semibold transition cursor-pointer"
+                className="sm:w-40 py-3 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-gray-200 text-xs sm:text-sm font-semibold transition cursor-pointer"
               >
-                Ir Direto para o Painel
+                Ir para o Painel
               </button>
               <button
                 type="button"
-                onClick={onStartFieldTour}
-                className="flex-1 py-3 px-5 rounded-xl gold-gradient text-black font-bold text-sm shadow-lg shadow-amber-500/20 hover:brightness-110 transition flex items-center justify-center gap-2 cursor-pointer"
+                onClick={onStartSpotlightTour}
+                className="flex-1 py-3 px-5 rounded-xl gold-gradient text-black font-bold text-sm shadow-lg shadow-amber-500/25 hover:brightness-110 transition flex items-center justify-center gap-2 cursor-pointer"
               >
-                <i className="fa-solid fa-compass" /> Fazer Tour pelos Campos
+                <i className="fa-solid fa-wand-magic-sparkles" /> Iniciar Tour Pelas Páginas
               </button>
             </div>
           </div>
@@ -672,6 +408,22 @@ interface BarberAppFieldTourOverlayProps {
   onFinish: () => void;
 }
 
+interface MeasuredRect {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+}
+
+function measureElementRect(selector?: string): MeasuredRect | null {
+  if (!selector || typeof document === 'undefined') return null;
+  const el = document.querySelector(selector) as HTMLElement | null;
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  if (r.width === 0 || r.height === 0) return null;
+  return { top: r.top, left: r.left, width: r.width, height: r.height };
+}
+
 export function BarberAppFieldTourOverlay({
   isOpen,
   stepIndex,
@@ -680,234 +432,258 @@ export function BarberAppFieldTourOverlay({
   onNext,
   onFinish,
 }: BarberAppFieldTourOverlayProps) {
-  if (!isOpen || steps.length === 0) return null;
-  const current = steps[Math.min(stepIndex, steps.length - 1)];
-  const isFirst = stepIndex === 0;
-  const isLast = stepIndex >= steps.length - 1;
+  const [primaryRect, setPrimaryRect] = useState<MeasuredRect | null>(null);
+  const [navRect, setNavRect] = useState<MeasuredRect | null>(null);
 
-  return (
-    <div
-      id="barberapp-field-tour"
-      className="fixed bottom-4 right-4 left-4 sm:left-auto sm:max-w-md z-[65] card-surface rounded-2xl p-5 shadow-2xl border-2 border-amber-500/60 bg-[#13151A]/95 backdrop-blur-md space-y-4 fade-in"
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl gold-gradient text-black flex items-center justify-center font-bold shrink-0">
-            <i className="fa-solid fa-compass" />
-          </div>
-          <div className="min-w-0">
-            <span className="text-[11px] uppercase tracking-wider font-bold text-amber-400 block">
-              Tour pelos Campos · {stepIndex + 1} de {steps.length}
-            </span>
-            <h4 className="font-bold text-white text-sm sm:text-base truncate">{current.title}</h4>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onFinish}
-          className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-gray-300 hover:text-white cursor-pointer shrink-0"
-        >
-          Pular Tudo
-        </button>
-      </div>
+  const safeIdx = Math.min(Math.max(stepIndex, 0), Math.max(steps.length - 1, 0));
+  const current = steps[safeIdx];
 
-      <div className="space-y-2.5">
-        <p className="text-xs font-semibold text-amber-300">{current.subtitle}</p>
-        <p className="text-xs text-gray-200 leading-relaxed">{current.description}</p>
-        <div className="space-y-1.5 pt-1">
-          {current.fields.map((f) => (
-            <div
-              key={f.label}
-              className="p-2 rounded-xl bg-[#0B0C0E] border border-white/10 text-xs flex flex-col gap-0.5"
-            >
-              <span className="font-bold text-amber-400">{f.label}</span>
-              <span className="text-gray-400 text-[11px]">{f.tip}</span>
-            </div>
-          ))}
-        </div>
-      </div>
+  const updatePositions = useCallback(() => {
+    if (!isOpen || !current) return;
+    const actionR = measureElementRect(current.actionSelector);
+    const navR = measureElementRect(current.navSelector);
 
-      <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
-        <button
-          type="button"
-          disabled={isFirst}
-          onClick={onPrev}
-          className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
-        >
-          <i className="fa-solid fa-arrow-left mr-1" /> Anterior
-        </button>
-        <div className="flex items-center gap-1">
-          {steps.map((st, idx) => (
-            <span
-              key={st.tab}
-              className={`h-1.5 rounded-full transition-all ${
-                idx === stepIndex ? 'w-4 bg-amber-400' : 'w-1.5 bg-white/20'
-              }`}
-            />
-          ))}
-        </div>
-        {isLast ? (
-          <button
-            type="button"
-            onClick={onFinish}
-            className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs cursor-pointer"
-          >
-            Concluir Tour <i className="fa-solid fa-check ml-1" />
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={onNext}
-            className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs cursor-pointer"
-          >
-            Próximo <i className="fa-solid fa-arrow-right ml-1" />
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-interface PublicTourModalProps {
-  isOpen: boolean;
-  shopName: string;
-  onClose: () => void;
-  onOpenBarberLogin: () => void;
-}
-
-const PUBLIC_TOUR_SLIDES = [
-  {
-    badge: 'Bem-vindo ao BarberApp',
-    title: 'Conheça o sistema completo da barbearia',
-    icon: 'fa-sparkles',
-    text: 'O BarberApp une o agendamento rápido pelo celular para o cliente com um painel de gestão completo para o dono da barbearia.',
-    highlights: [
-      'Agendamento em 4 passos: Serviço → Barbeiro → Data/Horário → Seus Dados',
-      'Seu celular funciona como código para ver ou cancelar horários marcados',
-      'Horários calculados automaticamente conforme a duração real de cada corte',
-    ],
-  },
-  {
-    badge: 'Para o Dono da Barbearia',
-    title: 'Controle total da agenda e do financeiro',
-    icon: 'fa-crown',
-    text: 'Ao clicar em "Área do Barbeiro" ao lado e entrar como Proprietário, o sistema abre o tutorial inicial de cadastro e um tour passo a passo pelos campos.',
-    highlights: [
-      'Agenda Diária por colunas, Semanal com filtros e fila Meu Dia',
-      'Cadastro de Barbeiros, Jornadas individuais e bloqueio de Ausências',
-      'Contas Bancárias, Contas a Pagar com Estorno e Relatórios em CSV',
-    ],
-  },
-  {
-    badge: 'Com toda energia!',
-    title: 'Sempre que precisar, clique aqui para rever',
-    icon: 'fa-compass',
-    text: 'Esse botão fica sempre disponível ao lado do login para que você ou seus clientes possam reconhecer cada etapa do BarberApp a qualquer momento.',
-    highlights: [
-      'Escolha "Entrar na Área do Barbeiro" para configurar sua barbearia agora',
-      'Ou clique em "Voltar para Agendamento" para testar como cliente',
-    ],
-  },
-];
-
-export function PublicTourModal({
-  isOpen,
-  shopName,
-  onClose,
-  onOpenBarberLogin,
-}: PublicTourModalProps) {
-  const [idx, setIdx] = useState(0);
+    if (current.actionSelector && actionR) {
+      setPrimaryRect(actionR);
+      setNavRect(navR);
+    } else {
+      setPrimaryRect(navR);
+      setNavRect(null);
+    }
+  }, [isOpen, current]);
 
   useEffect(() => {
-    if (isOpen) setIdx(0);
-  }, [isOpen]);
+    if (!isOpen || !current) return;
 
-  if (!isOpen) return null;
-  const slide = PUBLIC_TOUR_SLIDES[idx];
-  const isLast = idx === PUBLIC_TOUR_SLIDES.length - 1;
+    const timer1 = setTimeout(() => {
+      const targetEl =
+        (current.actionSelector
+          ? (document.querySelector(current.actionSelector) as HTMLElement | null)
+          : null) || (document.querySelector(current.navSelector) as HTMLElement | null);
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+      }
+      updatePositions();
+    }, 90);
+
+    const timer2 = setTimeout(updatePositions, 260);
+
+    window.addEventListener('resize', updatePositions);
+    window.addEventListener('scroll', updatePositions, true);
+    return () => {
+      clearTimeout(timer1);
+      clearTimeout(timer2);
+      window.removeEventListener('resize', updatePositions);
+      window.removeEventListener('scroll', updatePositions, true);
+    };
+  }, [isOpen, current, safeIdx, updatePositions]);
+
+  if (!isOpen || !current || steps.length === 0) return null;
+
+  const isFirst = safeIdx === 0;
+  const isLast = safeIdx >= steps.length - 1;
+  const pad = 6;
+
+  // Decide vertical placement so the centered card never covers the blinking button
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+
+  let cardVerticalClass = 'items-center';
+  if (primaryRect) {
+    const centerBoxTop = vh * 0.25;
+    const centerBoxBottom = vh * 0.75;
+    const centerBoxLeft = Math.max(16, vw * 0.5 - 230);
+    const centerBoxRight = Math.min(vw - 16, vw * 0.5 + 230);
+
+    const overlapsVert =
+      primaryRect.top < centerBoxBottom && primaryRect.top + primaryRect.height > centerBoxTop;
+    const overlapsHoriz =
+      primaryRect.left < centerBoxRight && primaryRect.left + primaryRect.width > centerBoxLeft;
+
+    if (overlapsVert && overlapsHoriz) {
+      cardVerticalClass =
+        primaryRect.top + primaryRect.height / 2 < vh * 0.5
+          ? 'items-end pb-6 sm:pb-10'
+          : 'items-start pt-6 sm:pt-10';
+    }
+  }
 
   return (
-    <div
-      id="modal-public-tour"
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-    >
-      <div className="card-surface rounded-2xl max-w-lg w-full p-6 sm:p-7 border border-amber-500/40 shadow-2xl space-y-5 fade-in">
-        <div className="flex items-center justify-between gap-3">
-          <span className="px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-bold">
-            {slide.badge} · {idx + 1}/{PUBLIC_TOUR_SLIDES.length}
+    <>
+      {/* Spotlight Backdrop with exact cutout over the highlighted button */}
+      {primaryRect ? (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-[68] pointer-events-auto"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* Top */}
+          <div
+            className="fixed left-0 right-0 top-0 bg-black/75 backdrop-blur-[2px] transition-all duration-300"
+            style={{ height: Math.max(0, primaryRect.top - pad) }}
+          />
+          {/* Left */}
+          <div
+            className="fixed left-0 bg-black/75 backdrop-blur-[2px] transition-all duration-300"
+            style={{
+              top: Math.max(0, primaryRect.top - pad),
+              height: primaryRect.height + pad * 2,
+              width: Math.max(0, primaryRect.left - pad),
+            }}
+          />
+          {/* Right */}
+          <div
+            className="fixed right-0 bg-black/75 backdrop-blur-[2px] transition-all duration-300"
+            style={{
+              top: Math.max(0, primaryRect.top - pad),
+              height: primaryRect.height + pad * 2,
+              left: primaryRect.left + primaryRect.width + pad,
+            }}
+          />
+          {/* Bottom */}
+          <div
+            className="fixed left-0 right-0 bottom-0 bg-black/75 backdrop-blur-[2px] transition-all duration-300"
+            style={{ top: primaryRect.top + primaryRect.height + pad }}
+          />
+        </div>
+      ) : (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-[68] bg-black/75 backdrop-blur-[2px] pointer-events-auto"
+        />
+      )}
+
+      {/* Pulsing / Blinking Ring on the primary highlighted button */}
+      {primaryRect && (
+        <div
+          aria-hidden="true"
+          className="fixed z-[69] pointer-events-none transition-all duration-300"
+          style={{
+            top: primaryRect.top - pad,
+            left: primaryRect.left - pad,
+            width: primaryRect.width + pad * 2,
+            height: primaryRect.height + pad * 2,
+          }}
+        >
+          {/* Ping wave effect ("piscando em cima do botão") */}
+          <span className="absolute -inset-1.5 rounded-2xl border-2 border-amber-400/80 animate-ping" />
+          {/* Steady bright golden border */}
+          <div className="w-full h-full rounded-2xl border-2 border-amber-400 shadow-[0_0_28px_rgba(245,158,11,0.85)]" />
+          {/* Top-right pulsing beacon badge */}
+          <span className="absolute -top-2.5 -right-2 flex h-5 w-5 items-center justify-center">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-85" />
+            <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-amber-400 border-2 border-black shadow" />
           </span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-xs text-gray-400 hover:text-white font-semibold cursor-pointer"
-          >
-            Pular Tour
-          </button>
         </div>
+      )}
 
-        <div className="space-y-3">
-          <div className="w-12 h-12 rounded-xl gold-gradient text-black flex items-center justify-center text-xl">
-            <i className={`fa-solid ${slide.icon}`} />
+      {/* Secondary soft pulsing halo on the sidebar tab when the primary spotlight is an inner action button */}
+      {navRect && (
+        <div
+          aria-hidden="true"
+          className="fixed z-[69] pointer-events-none transition-all duration-300"
+          style={{
+            top: navRect.top - 3,
+            left: navRect.left - 3,
+            width: navRect.width + 6,
+            height: navRect.height + 6,
+          }}
+        >
+          <span className="absolute -inset-1 rounded-xl border border-amber-400/70 animate-pulse" />
+          <div className="w-full h-full rounded-xl border border-amber-400/90 shadow-[0_0_16px_rgba(245,158,11,0.55)]" />
+        </div>
+      )}
+
+      {/* Centered Spotlight Tour Card */}
+      <div
+        id="barberapp-field-tour"
+        className={`fixed inset-0 z-[70] flex ${cardVerticalClass} justify-center p-4 pointer-events-none`}
+      >
+        <div className="pointer-events-auto card-surface rounded-3xl max-w-md w-full p-6 shadow-2xl border-2 border-amber-500/60 bg-[#13151A]/95 backdrop-blur-xl space-y-4 fade-in relative">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl gold-gradient text-black flex items-center justify-center font-bold shrink-0 shadow-md shadow-amber-500/20">
+                <i className="fa-solid fa-compass" />
+              </div>
+              <div className="min-w-0">
+                <span className="text-[11px] uppercase tracking-wider font-bold text-amber-400 block">
+                  Tour Guiado · Passo {safeIdx + 1} de {steps.length}
+                </span>
+                <h4 className="font-bold text-white text-base leading-snug">{current.title}</h4>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onFinish}
+              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-gray-300 hover:text-white cursor-pointer shrink-0"
+            >
+              Pular Tour
+            </button>
           </div>
-          <h3 className="text-xl font-bold text-white">{slide.title}</h3>
-          <p className="text-xs sm:text-sm text-gray-300 leading-relaxed">
-            {slide.text} ({shopName})
-          </p>
-          <ul className="space-y-2 pt-1">
-            {slide.highlights.map((h) => (
-              <li
-                key={h}
-                className="text-xs text-gray-200 bg-[#0B0C0E] border border-white/10 rounded-xl px-3.5 py-2.5 flex items-start gap-2"
-              >
-                <i className="fa-solid fa-check text-emerald-400 mt-0.5 shrink-0" />
-                <span>{h}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
-          <button
-            type="button"
-            disabled={idx === 0}
-            onClick={() => setIdx((p) => Math.max(0, p - 1))}
-            className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
-          >
-            Anterior
-          </button>
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] font-semibold text-amber-300">
+            <span className="relative flex h-2.5 w-2.5">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-75" />
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-400" />
+            </span>
+            <span>Piscando em destaque: {current.actionLabel}</span>
+          </div>
+
+          <div className="space-y-2.5">
+            <p className="text-xs font-semibold text-white">{current.subtitle}</p>
+            <p className="text-xs sm:text-sm text-gray-300 leading-relaxed">{current.description}</p>
+            <div className="space-y-1.5 pt-1">
+              {current.fields.map((f) => (
+                <div
+                  key={f.label}
+                  className="p-2.5 rounded-xl bg-[#0B0C0E] border border-white/10 text-xs flex flex-col gap-0.5"
+                >
+                  <span className="font-bold text-amber-400">{f.label}</span>
+                  <span className="text-gray-400 text-[11px]">{f.tip}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-3 border-t border-white/10">
+            <button
+              type="button"
+              disabled={isFirst}
+              onClick={onPrev}
+              className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
+            >
+              <i className="fa-solid fa-arrow-left mr-1" /> Anterior
+            </button>
+            <div className="flex items-center gap-1">
+              {steps.map((st, idx) => (
+                <span
+                  key={st.tab}
+                  className={`h-1.5 rounded-full transition-all ${
+                    idx === safeIdx ? 'w-4 bg-amber-400' : 'w-1.5 bg-white/20'
+                  }`}
+                />
+              ))}
+            </div>
             {isLast ? (
-              <>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
-                >
-                  Voltar para Agendamento
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenBarberLogin();
-                  }}
-                  className="px-4 py-2 rounded-xl gold-gradient text-black font-bold text-xs cursor-pointer"
-                >
-                  Entrar na Área do Barbeiro
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={onFinish}
+                className="px-4 py-2.5 rounded-xl gold-gradient text-black font-bold text-xs cursor-pointer shadow-md shadow-amber-500/20"
+              >
+                Concluir Tour <i className="fa-solid fa-check ml-1" />
+              </button>
             ) : (
               <button
                 type="button"
-                onClick={() => setIdx((p) => Math.min(PUBLIC_TOUR_SLIDES.length - 1, p + 1))}
-                className="px-5 py-2 rounded-xl gold-gradient text-black font-bold text-xs cursor-pointer"
+                onClick={onNext}
+                className="px-4 py-2.5 rounded-xl gold-gradient text-black font-bold text-xs cursor-pointer shadow-md shadow-amber-500/20"
               >
-                Avançar <i className="fa-solid fa-arrow-right ml-1" />
+                Próximo <i className="fa-solid fa-arrow-right ml-1" />
               </button>
             )}
           </div>
         </div>
       </div>
-    </div>
+    </>
   );
 }

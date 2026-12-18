@@ -987,6 +987,38 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "messageId", "clientName", "messageType", "mode", "outcome", "detail", "timestamp", "updatedAt"]
+    },
+    "UserOnboarding": {
+      "title": "UserOnboarding",
+      "description": "First-login guided onboarding profile and completion state keyed by verified user email.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "ownerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "ownerName", "phone", "completed", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1009,6 +1041,10 @@
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Authorized barbershop admin accounts."
+    },
+    "/user_onboarding/{emailKey}": {
+      "schema": { "$ref": "#/entities/UserOnboarding" },
+      "description": "Per-email first-login guided onboarding status and owner contact details."
     },
     "/services/{serviceId}": {
       "schema": { "$ref": "#/entities/Service" },

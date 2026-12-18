@@ -1719,3 +1719,69 @@ export async function deleteAccessUserFromCloud(email: string): Promise<void> {
   if (!isValidEmailAddress(emailLower) || emailLower === OWNER_ADMIN_EMAIL) return;
   await deleteSingleDoc(`access_users/${emailLower}`);
 }
+
+export interface UserOnboardingProfile {
+  email: string;
+  ownerName: string;
+  phone: string;
+  completed: boolean;
+}
+
+export async function getUserOnboardingStatus(
+  email: string
+): Promise<UserOnboardingProfile | null> {
+  const emailLower = String(email || '').trim().toLowerCase();
+  if (!isValidEmailAddress(emailLower)) return null;
+  const path = `user_onboarding/${emailLower}`;
+  try {
+    const snap = await getDoc(doc(db, 'user_onboarding', emailLower));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      email: String(d.email || emailLower),
+      ownerName: String(d.ownerName || ''),
+      phone: String(d.phone || ''),
+      completed: Boolean(d.completed),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+    return null;
+  }
+}
+
+export async function saveUserOnboardingStatus(params: {
+  email: string;
+  ownerName: string;
+  phone: string;
+  completed: boolean;
+}): Promise<void> {
+  const emailLower = String(params.email || '').trim().toLowerCase();
+  if (!isValidEmailAddress(emailLower)) return;
+  const cleanName = clampStr(params.ownerName.trim(), 120);
+  const cleanPhone = clampStr(params.phone.trim(), 30);
+  const ref = doc(db, 'user_onboarding', emailLower);
+  const path = `user_onboarding/${emailLower}`;
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      await updateDoc(ref, {
+        ownerName: cleanName,
+        phone: cleanPhone,
+        completed: Boolean(params.completed),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        email: emailLower,
+        ownerName: cleanName,
+        phone: cleanPhone,
+        completed: Boolean(params.completed),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}

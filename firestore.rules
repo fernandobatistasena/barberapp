@@ -470,6 +470,18 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidUserOnboarding(data, docId) {
+      return data.keys().hasAll(['email', 'ownerName', 'phone', 'completed', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'ownerName', 'phone', 'completed', 'createdAt', 'updatedAt']) &&
+        data.email == docId &&
+        isValidEmailDocId(data.email) &&
+        data.ownerName is string && data.ownerName.size() <= 120 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.completed is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
     // --- Multi-Tenant Registry & Access Control ---
 
     match /companies/{companyId} {
@@ -797,6 +809,26 @@ service cloud.firestore {
         isCompanyPrincipal(existing().companyId) &&
         existing().role == 'secundario'
       );
+    }
+
+    match /user_onboarding/{emailKey} {
+      allow get: if isVerifiedUser() &&
+        isValidEmailDocId(emailKey) &&
+        (request.auth.token.email.lower() == emailKey || isMaster());
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidEmailDocId(emailKey) &&
+        request.auth.token.email.lower() == emailKey &&
+        isValidUserOnboarding(incoming(), emailKey) &&
+        incoming().createdAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidEmailDocId(emailKey) &&
+        request.auth.token.email.lower() == emailKey &&
+        isValidUserOnboarding(incoming(), emailKey) &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'phone', 'completed', 'updatedAt']);
+      allow delete: if isMaster() && isValidEmailDocId(emailKey);
     }
 
     // --- Root Collection Rules (Master Personal Environment / Individual) ---

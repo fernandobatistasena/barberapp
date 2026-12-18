@@ -31,7 +31,6 @@ import {
   getAppointmentRevenue,
   getEffectiveBarberHours,
   getTodayStr,
-  safeStorage,
   shiftDateStr,
 } from '../data/defaultState';
 import { OWNER_ADMIN_EMAIL } from '../firebase';
@@ -56,7 +55,6 @@ import {
   BARBERAPP_FIELD_TOUR_STEPS,
   BarberAppFieldTourOverlay,
   BarberAppOnboardingModal,
-  getTutorialStorageKey,
 } from './GuidedTourWizard';
 
 interface AdminPanelProps {
@@ -161,6 +159,11 @@ interface AdminPanelProps {
     role: CompanyUserRole;
   }) => Promise<boolean>;
   onDeleteAccessUser?: (email: string) => Promise<void>;
+  userDisplayName?: string | null;
+  userPhone?: string | null;
+  needsFirstLoginOnboarding?: boolean;
+  onSaveFirstLoginContact?: (data: { ownerName: string; phone: string }) => Promise<void> | void;
+  onFinishFirstLoginOnboarding?: () => Promise<void> | void;
 }
 
 const TAB_TITLES: Record<AdminTab, string> = {
@@ -245,14 +248,17 @@ export function AdminPanel({
   onDeleteCompany,
   onSaveAccessUser,
   onDeleteAccessUser,
+  userDisplayName = null,
+  userPhone = null,
+  needsFirstLoginOnboarding = false,
+  onSaveFirstLoginContact,
+  onFinishFirstLoginOnboarding,
 }: AdminPanelProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>(
     staffRole === 'barbeiro' ? 'meu-dia' : 'dashboard'
   );
   const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>('resumo');
-  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(
-    () => safeStorage.get(getTutorialStorageKey(activeTenantId)) !== '1'
-  );
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(Boolean(needsFirstLoginOnboarding));
   const [fieldTourOpen, setFieldTourOpen] = useState<boolean>(false);
   const [fieldTourStep, setFieldTourStep] = useState<number>(0);
 
@@ -386,11 +392,11 @@ export function AdminPanel({
   );
 
   useEffect(() => {
-    const seen = safeStorage.get(getTutorialStorageKey(activeTenantId)) === '1';
-    if (!seen) {
+    if (needsFirstLoginOnboarding) {
+      setFieldTourOpen(false);
       setOnboardingOpen(true);
     }
-  }, [activeTenantId]);
+  }, [needsFirstLoginOnboarding]);
 
   useEffect(() => {
     if (!fieldTourOpen || visibleTourSteps.length === 0) return;
@@ -401,26 +407,21 @@ export function AdminPanel({
     }
   }, [fieldTourOpen, fieldTourStep, visibleTourSteps, allowedTabsForRole]);
 
-  const markTutorialSeen = () => {
-    safeStorage.set(getTutorialStorageKey(activeTenantId), '1');
-  };
-
   const handleSkipAllTutorial = () => {
-    markTutorialSeen();
     setOnboardingOpen(false);
     setFieldTourOpen(false);
+    if (onFinishFirstLoginOnboarding) {
+      void onFinishFirstLoginOnboarding();
+    }
   };
 
   const handleStartFieldTour = () => {
-    markTutorialSeen();
     setOnboardingOpen(false);
     setFieldTourStep(0);
     setFieldTourOpen(true);
-  };
-
-  const handleOpenTutorialManually = () => {
-    setFieldTourOpen(false);
-    setOnboardingOpen(true);
+    if (onFinishFirstLoginOnboarding) {
+      void onFinishFirstLoginOnboarding();
+    }
   };
 
   useEffect(() => {
@@ -1263,6 +1264,7 @@ export function AdminPanel({
             )}
             <button
               type="button"
+              id="btn-admin-new-booking"
               onClick={() => {
                 setEditingAppointment(null);
                 setNewBookingDefaultBarberId(
@@ -1282,17 +1284,6 @@ export function AdminPanel({
             >
               <i className="fa-solid fa-calendar-check text-amber-400" />{' '}
               <span className="hidden sm:inline">Visão Cliente</span>
-            </button>
-            <button
-              type="button"
-              id="btn-admin-tutorial-tour"
-              onClick={handleOpenTutorialManually}
-              title="Reabrir Tutorial e Tour do BarberApp"
-              className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <i className="fa-solid fa-compass text-amber-400" />
-              <span className="hidden sm:inline">Tutorial / Tour</span>
-              <span className="sm:hidden">Tour</span>
             </button>
             <button
               type="button"
@@ -2301,6 +2292,7 @@ export function AdminPanel({
                 </p>
                 <button
                   type="button"
+                  id="btn-tour-new-service"
                   onClick={() => {
                     setEditingService(null);
                     setServiceModalOpen(true);
@@ -2365,6 +2357,7 @@ export function AdminPanel({
                 </p>
                 <button
                   type="button"
+                  id="btn-tour-new-barber"
                   onClick={() => {
                     setEditingBarber(null);
                     setBarberModalOpen(true);
@@ -2460,6 +2453,7 @@ export function AdminPanel({
                 </p>
                 <button
                   type="button"
+                  id="btn-tour-new-absence"
                   onClick={() => {
                     setEditingAbsence(null);
                     setAbsenceModalOpen(true);
@@ -2628,6 +2622,7 @@ export function AdminPanel({
                 </div>
                 <button
                   type="button"
+                  id="btn-tour-new-client"
                   onClick={() => {
                     setEditingClient(null);
                     setClientModalOpen(true);
@@ -5078,18 +5073,16 @@ export function AdminPanel({
 
       <BarberAppOnboardingModal
         isOpen={onboardingOpen}
-        state={state}
+        userEmail={cloudUserEmail}
+        defaultOwnerName={userDisplayName}
+        defaultPhone={userPhone || state.settings.phone}
+        onCompleteRegistration={async (data) => {
+          if (onSaveFirstLoginContact) {
+            await onSaveFirstLoginContact(data);
+          }
+        }}
         onSkipAll={handleSkipAllTutorial}
-        onStartFieldTour={handleStartFieldTour}
-        onSaveShopStep={(updatedSettings) => {
-          onSaveSettings(updatedSettings);
-        }}
-        onSaveServiceStep={(srv, isEdit) => {
-          onSaveService(srv, isEdit);
-        }}
-        onSaveBarberStep={async (data) => {
-          await onSaveBarber(data);
-        }}
+        onStartSpotlightTour={handleStartFieldTour}
       />
 
       <BarberAppFieldTourOverlay

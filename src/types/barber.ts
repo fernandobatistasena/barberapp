@@ -22,6 +22,10 @@ export interface ShopSettings {
   adminUser: string;
   adminPass: string;
   hours: DayHours[];
+  themeMode?: 'dark' | 'light';
+  brandPrimary?: string;
+  brandSecondary?: string;
+  brandPalette?: string[];
 }
 
 export interface ServiceItem {
@@ -275,6 +279,7 @@ export interface CompanyItem {
   name: string;
   ownerEmail?: string;
   ownerName?: string;
+  suspended?: boolean;
 }
 
 export interface CompanyAccessUser {
@@ -284,6 +289,15 @@ export interface CompanyAccessUser {
   companyId: string;
   companyName: string;
   role: CompanyUserRole;
+  suspended?: boolean;
+  createdBy?: string;
+}
+
+export interface PlatformMasterItem {
+  id: string;
+  email: string;
+  name: string;
+  active: boolean;
   createdBy?: string;
 }
 

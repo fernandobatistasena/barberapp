@@ -25,6 +25,7 @@ import {
   isValidPhoneKey,
   subscribeClientPhoneHistory,
 } from '../services/firestoreSync';
+import { ThemeMode } from '../utils/logoPalette';
 
 const CLIENT_PHONE_SESSION_KEY = 'fsena_client_phone_session';
 const CLIENT_PHONE_SAVED_KEY = 'fsena_client_phone_saved';
@@ -33,6 +34,8 @@ interface ClientPortalProps {
   state: AppState;
   tenantId?: string;
   busySlots?: BusySlotItem[];
+  themeMode?: ThemeMode;
+  onToggleThemeMode?: () => void;
   onRequestBarberArea: () => void;
   onConfirmBooking: (params: {
     clientName: string;
@@ -51,6 +54,8 @@ export function ClientPortal({
   state,
   tenantId = 'individual',
   busySlots = [],
+  themeMode = 'dark',
+  onToggleThemeMode,
   onRequestBarberArea,
   onConfirmBooking,
   onCancelClientAppointment,
@@ -293,7 +298,11 @@ export function ClientPortal({
       return {
         statusNode: null,
         absenceBanner: null,
-        slotsNode: <p className="col-span-full text-sm text-gray-400">Sem horários configurados.</p>,
+        slotsNode: (
+          <p className="col-span-full text-sm text-slate-500 dark:text-gray-400">
+            Sem horários configurados.
+          </p>
+        ),
       };
     }
 
@@ -305,14 +314,14 @@ export function ClientPortal({
     if (!schedule || !schedule.open) {
       return {
         statusNode: (
-          <span className="text-red-400 font-semibold">
+          <span className="text-red-600 dark:text-red-400 font-semibold">
             <i className="fa-solid fa-door-closed mr-1" /> Sem expediente para {draft.barber.name}{' '}
             neste dia ({schedule ? schedule.day : ''}). Escolha outra data.
           </span>
         ),
         absenceBanner: null,
         slotsNode: (
-          <p className="col-span-full text-sm text-gray-400">
+          <p className="col-span-full text-sm text-slate-500 dark:text-gray-400">
             Nenhum horário disponível nesta data.
           </p>
         ),
@@ -391,15 +400,15 @@ export function ClientPortal({
 
     const absenceBanner =
       dayAbsences.length > 0 ? (
-        <div className="mb-4 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 space-y-1">
+        <div className="mb-4 p-3.5 rounded-xl brand-pill text-xs space-y-1">
           <p className="font-bold flex items-center gap-2">
             <i className="fa-solid fa-calendar-xmark" />
             Ausência programada neste dia para {draft.barber.name}:
           </p>
           {dayAbsences.map((abs) => (
-            <p key={abs.id} className="text-gray-300 pl-5">
+            <p key={abs.id} className="text-slate-700 dark:text-gray-300 pl-5">
               •{' '}
-              <strong className="text-white">
+              <strong className="text-slate-900 dark:text-white">
                 {abs.periodType === 'Horário Personalizado'
                   ? `${abs.startTime} às ${abs.endTime}`
                   : abs.periodType}
@@ -412,7 +421,7 @@ export function ClientPortal({
 
     return {
       statusNode: (
-        <span className="text-emerald-400">
+        <span className="text-emerald-600 dark:text-emerald-400">
           <i className="fa-solid fa-door-open mr-1" /> {schedule.day}: Aberto das {schedule.start}{' '}
           às {schedule.end} • Duração do serviço: <strong>{selectedDuration} min</strong>
         </span>
@@ -420,9 +429,11 @@ export function ClientPortal({
       absenceBanner,
       slotsNode:
         slotStatuses.length === 0 ? (
-          <p className="col-span-full text-sm text-gray-400">Sem horários configurados.</p>
+          <p className="col-span-full text-sm text-slate-500 dark:text-gray-400">
+            Sem horários configurados.
+          </p>
         ) : !hasAvailableSlot && dayAbsences.length > 0 ? (
-          <p className="col-span-full text-sm text-amber-300 py-2">
+          <p className="col-span-full text-sm brand-text py-2">
             Nenhum horário disponível nesta data devido à ausência cadastrada. Escolha outro dia ou
             outro profissional.
           </p>
@@ -441,7 +452,7 @@ export function ClientPortal({
                   type="button"
                   disabled
                   title={titleMsg}
-                  className="py-2.5 rounded-xl bg-white/5 text-gray-600 text-xs font-semibold line-through cursor-not-allowed"
+                  className="py-2.5 rounded-xl bg-slate-100 dark:bg-white/5 text-slate-400 dark:text-gray-600 text-xs font-semibold line-through cursor-not-allowed"
                 >
                   {slot.time}
                 </button>
@@ -452,7 +463,7 @@ export function ClientPortal({
                 key={slot.time}
                 type="button"
                 onClick={() => handleSelectTime(slot.time)}
-                className="py-2.5 rounded-xl bg-[#0B0C0E] hover:bg-amber-500 text-white hover:text-black border border-white/15 hover:border-amber-500 text-xs sm:text-sm font-semibold transition cursor-pointer"
+                className="py-2.5 rounded-xl app-inset hover:bg-[var(--brand-primary)] text-slate-900 dark:text-white hover:text-[var(--brand-contrast)] hover:border-[var(--brand-primary)] text-xs sm:text-sm font-semibold transition cursor-pointer"
               >
                 {slot.time}
               </button>
@@ -478,12 +489,12 @@ export function ClientPortal({
   return (
     <div id="client-portal" className="min-h-screen flex flex-col">
       {/* Header Cliente */}
-      <header className="sticky top-0 z-30 bg-[#0B0C0E]/90 backdrop-blur-md border-b border-white/10">
+      <header className="sticky top-0 z-30 bg-white/90 dark:bg-[#0B0C0E]/90 backdrop-blur-md border-b border-slate-200 dark:border-white/10">
         <div className="max-w-5xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div
               id="client-logo-box"
-              className="w-11 h-11 rounded-xl gold-gradient flex items-center justify-center text-black font-bold text-lg shadow-lg shadow-amber-500/20 overflow-hidden shrink-0"
+              className="w-11 h-11 rounded-xl gold-gradient flex items-center justify-center font-bold text-lg shadow-lg overflow-hidden shrink-0"
             >
               {s.logo ? (
                 <img
@@ -499,21 +510,33 @@ export function ClientPortal({
             <div className="min-w-0">
               <h1
                 id="client-shop-name"
-                className="font-display font-bold text-lg sm:text-xl tracking-wide text-white truncate"
+                className="font-display font-bold text-lg sm:text-xl tracking-wide text-slate-900 dark:text-white truncate"
               >
                 {s.name}
               </h1>
-              <p id="client-shop-slogan" className="text-xs text-gray-400 truncate">
+              <p id="client-shop-slogan" className="text-xs text-slate-500 dark:text-gray-400 truncate">
                 {s.slogan}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onToggleThemeMode && (
+              <button
+                type="button"
+                id="btn-client-theme-toggle"
+                onClick={onToggleThemeMode}
+                title={themeMode === 'dark' ? 'Mudar para Modo Claro' : 'Mudar para Modo Escuro'}
+                aria-label={themeMode === 'dark' ? 'Mudar para Modo Claro' : 'Mudar para Modo Escuro'}
+                className="w-10 h-10 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/5 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-gray-200 flex items-center justify-center transition cursor-pointer"
+              >
+                <i className={themeMode === 'dark' ? 'fa-solid fa-sun' : 'fa-solid fa-moon'} />
+              </button>
+            )}
             <button
               type="button"
               onClick={onRequestBarberArea}
-              className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500 text-amber-400 hover:text-black border border-amber-500/40 font-bold text-xs sm:text-sm transition-all flex items-center gap-2 shadow-sm cursor-pointer shrink-0"
+              className="px-3.5 sm:px-4 py-2.5 rounded-xl brand-pill hover:brightness-110 font-bold text-xs sm:text-sm transition-all flex items-center gap-2 shadow-sm cursor-pointer shrink-0"
             >
               <i className="fa-solid fa-shield-halved" />
               <span className="hidden sm:inline">Área do Barbeiro</span>
@@ -526,9 +549,9 @@ export function ClientPortal({
       {/* Conteúdo Principal Cliente */}
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-6 sm:py-10">
         {/* Info Bar da Loja */}
-        <div className="card-surface rounded-2xl p-4 mb-4 flex flex-wrap items-center justify-between gap-4 text-xs sm:text-sm text-gray-300">
+        <div className="card-surface rounded-2xl p-4 mb-4 flex flex-wrap items-center justify-between gap-4 text-xs sm:text-sm text-slate-600 dark:text-gray-300">
           <div className="flex items-center gap-2.5">
-            <i className="fa-solid fa-location-dot text-amber-400" />
+            <i className="fa-solid fa-location-dot brand-text" />
             <span id="client-shop-address">{fullAddress}</span>
           </div>
           <div className="flex items-center gap-3">
@@ -537,17 +560,17 @@ export function ClientPortal({
               href={mapsHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-amber-400 hover:underline flex items-center gap-1 font-medium"
+              className="brand-text hover:underline flex items-center gap-1 font-medium"
             >
               <i className="fa-solid fa-map-location-dot" /> Ver mapa
             </a>
-            <span className="text-white/20">|</span>
+            <span className="text-slate-300 dark:text-white/20">|</span>
             <a
               id="client-wa-link"
               href={waHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-emerald-400 hover:underline flex items-center gap-1 font-medium"
+              className="text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 font-medium"
             >
               <i className="fa-brands fa-whatsapp" /> WhatsApp
             </a>
@@ -555,20 +578,20 @@ export function ClientPortal({
         </div>
 
         {/* Barra de Acesso Rápido por Celular / Histórico */}
-        <div className="card-surface rounded-2xl p-3.5 mb-6 flex flex-wrap items-center justify-between gap-3 border border-amber-500/20">
+        <div className="card-surface rounded-2xl p-3.5 mb-6 flex flex-wrap items-center justify-between gap-3 brand-border">
           <div className="flex items-center gap-2.5 text-xs sm:text-sm min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-lg brand-pill flex items-center justify-center shrink-0">
               <i className="fa-solid fa-mobile-screen-button" />
             </div>
             {isValidPhoneKey(activePhoneDigits) ? (
               <div className="min-w-0">
-                <span className="text-gray-400 text-xs block">Seu código de acesso (Celular)</span>
+                <span className="text-slate-500 dark:text-gray-400 text-xs block">Seu código de acesso (Celular)</span>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <strong className="text-white">{formatPhoneInput(activePhoneDigits)}</strong>
+                  <strong className="text-slate-900 dark:text-white">{formatPhoneInput(activePhoneDigits)}</strong>
                   <button
                     type="button"
                     onClick={handleOpenPhoneModal}
-                    className="text-xs text-amber-400 hover:underline font-semibold cursor-pointer"
+                    className="text-xs brand-text hover:underline font-semibold cursor-pointer"
                   >
                     Trocar celular
                   </button>
@@ -576,7 +599,7 @@ export function ClientPortal({
               </div>
             ) : (
               <div>
-                <span className="text-gray-300 font-medium block">
+                <span className="text-slate-700 dark:text-gray-300 font-medium block">
                   Já tem agendamento? Informe seu celular para consultar ou cancelar.
                 </span>
               </div>
@@ -591,14 +614,14 @@ export function ClientPortal({
                   onClick={() => setPortalView('history')}
                   className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
                     portalView === 'history'
-                      ? 'gold-gradient text-black'
-                      : 'bg-white/10 hover:bg-white/15 text-white'
+                      ? 'gold-gradient'
+                      : 'bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/15 text-slate-800 dark:text-white'
                   }`}
                 >
                   <i className="fa-solid fa-clock-rotate-left" />
                   Meus Agendamentos ({mergedHistory.length})
                   {activeUpcomingCount > 0 && portalView !== 'history' && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-black text-[10px] font-bold">
+                    <span className="px-1.5 py-0.5 rounded-full gold-gradient text-[10px] font-bold">
                       {activeUpcomingCount}
                     </span>
                   )}
@@ -611,8 +634,8 @@ export function ClientPortal({
                   }}
                   className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
                     portalView === 'booking'
-                      ? 'gold-gradient text-black'
-                      : 'bg-amber-500/15 hover:bg-amber-500 text-amber-400 hover:text-black border border-amber-500/30'
+                      ? 'gold-gradient'
+                      : 'brand-pill hover:brightness-110'
                   }`}
                 >
                   <i className="fa-solid fa-plus" /> Novo Agendamento
@@ -622,7 +645,7 @@ export function ClientPortal({
               <button
                 type="button"
                 onClick={handleOpenPhoneModal}
-                className="px-3.5 py-2 rounded-xl gold-gradient text-black text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 py-2 rounded-xl gold-gradient text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <i className="fa-solid fa-mobile-screen" /> Informar Meu Celular
               </button>
@@ -635,47 +658,47 @@ export function ClientPortal({
           <section id="client-history-section" className="fade-in space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                <span className="text-xs font-bold uppercase tracking-wider brand-text">
                   Meus Agendamentos
                 </span>
-                <h2 className="text-2xl font-bold text-white mt-0.5">
+                <h2 className="text-2xl font-bold text-slate-900 dark:text-white mt-0.5">
                   Histórico de {formatPhoneInput(activePhoneDigits)}
                 </h2>
-                <p className="text-xs text-gray-400 mt-0.5">
+                <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
                   Acompanhe seus horários marcados, atendimentos anteriores ou cancele se precisar.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={resetBooking}
-                className="px-4 py-2.5 rounded-xl gold-gradient text-black font-bold text-xs sm:text-sm flex items-center gap-2 shadow-md cursor-pointer"
+                className="px-4 py-2.5 rounded-xl gold-gradient font-bold text-xs sm:text-sm flex items-center gap-2 shadow-md cursor-pointer"
               >
                 <i className="fa-solid fa-plus" /> Fazer Novo Agendamento
               </button>
             </div>
 
             {historyLoading && mergedHistory.length === 0 ? (
-              <div className="card-surface rounded-2xl p-8 text-center text-sm text-gray-400">
-                <i className="fa-solid fa-spinner fa-spin mr-2 text-amber-400" />
+              <div className="card-surface rounded-2xl p-8 text-center text-sm text-slate-500 dark:text-gray-400">
+                <i className="fa-solid fa-spinner fa-spin mr-2 brand-text" />
                 Buscando seus agendamentos na nuvem...
               </div>
             ) : mergedHistory.length === 0 ? (
               <div className="card-surface rounded-2xl p-8 text-center space-y-4">
-                <div className="w-14 h-14 rounded-2xl bg-amber-500/15 text-amber-400 flex items-center justify-center text-2xl mx-auto">
+                <div className="w-14 h-14 rounded-2xl brand-pill flex items-center justify-center text-2xl mx-auto">
                   <i className="fa-regular fa-calendar" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-white text-base">
+                  <h3 className="font-bold text-slate-900 dark:text-white text-base">
                     Nenhum agendamento encontrado para este celular
                   </h3>
-                  <p className="text-xs text-gray-400 mt-1">
+                  <p className="text-xs text-slate-500 dark:text-gray-400 mt-1">
                     Faça seu primeiro agendamento agora e ele aparecerá aqui automaticamente.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={resetBooking}
-                  className="px-5 py-2.5 rounded-xl gold-gradient text-black font-bold text-sm cursor-pointer"
+                  className="px-5 py-2.5 rounded-xl gold-gradient font-bold text-sm cursor-pointer"
                 >
                   <i className="fa-solid fa-scissors mr-1.5" /> Agendar Horário Agora
                 </button>
@@ -691,14 +714,14 @@ export function ClientPortal({
                     item.status === 'Em Atendimento';
                   const statusBadge =
                     item.status === 'Concluído'
-                      ? 'bg-emerald-500/15 text-emerald-400'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
                       : item.status === 'Cancelado' || item.status === 'Faltou'
-                        ? 'bg-red-500/15 text-red-400'
+                        ? 'bg-red-500/15 text-red-600 dark:text-red-400'
                         : item.status === 'Aguardando'
-                          ? 'bg-amber-500/15 text-amber-300'
+                          ? 'brand-pill'
                           : item.status === 'Cliente Chegou'
-                            ? 'bg-violet-500/15 text-violet-300'
-                            : 'bg-sky-500/15 text-sky-400';
+                            ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                            : 'bg-sky-500/15 text-sky-700 dark:text-sky-400';
 
                   return (
                     <div
@@ -706,13 +729,13 @@ export function ClientPortal({
                       className="card-surface rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                     >
                       <div className="flex items-start sm:items-center gap-3.5">
-                        <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 font-bold text-sm text-center shrink-0">
+                        <div className="px-3 py-2 rounded-xl brand-pill font-bold text-sm text-center shrink-0">
                           <div>{item.time}</div>
-                          <div className="text-[11px] text-gray-300 font-normal">{dateBr}</div>
+                          <div className="text-[11px] text-slate-600 dark:text-gray-300 font-normal">{dateBr}</div>
                         </div>
                         <div className="space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <h3 className="font-bold text-white text-sm sm:text-base">
+                            <h3 className="font-bold text-slate-900 dark:text-white text-sm sm:text-base">
                               {item.serviceName}
                             </h3>
                             <span
@@ -721,14 +744,14 @@ export function ClientPortal({
                               {item.status === 'Aguardando' ? 'Aguardando Confirmação' : item.status}
                             </span>
                           </div>
-                          <p className="text-xs text-gray-400">
-                            Profissional: <strong className="text-gray-200">{item.barberName}</strong>{' '}
+                          <p className="text-xs text-slate-500 dark:text-gray-400">
+                            Profissional: <strong className="text-slate-800 dark:text-gray-200">{item.barberName}</strong>{' '}
                             • Valor:{' '}
-                            <strong className="text-emerald-400">{formatBRL(item.price)}</strong>
+                            <strong className="text-emerald-600 dark:text-emerald-400">{formatBRL(item.price)}</strong>
                             {item.duration ? ` • ${item.duration} min` : ''}
                           </p>
                           {item.notes && (
-                            <p className="text-xs text-gray-400 italic">Obs: {item.notes}</p>
+                            <p className="text-xs text-slate-500 dark:text-gray-400 italic">Obs: {item.notes}</p>
                           )}
                         </div>
                       </div>
@@ -738,14 +761,14 @@ export function ClientPortal({
                           <button
                             type="button"
                             onClick={() => setConfirmCancelId(item.id)}
-                            className="px-3.5 py-2 rounded-xl bg-red-500/15 hover:bg-red-500 text-red-400 hover:text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
+                            className="px-3.5 py-2 rounded-xl bg-red-500/15 hover:bg-red-500 text-red-600 dark:text-red-400 hover:text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
                           >
                             <i className="fa-solid fa-xmark" /> Cancelar Horário
                           </button>
                         )}
                         {canCancel && confirmCancelId === item.id && (
-                          <div className="flex items-center gap-2 flex-wrap bg-[#0B0C0E] p-2 rounded-xl border border-red-500/30">
-                            <span className="text-xs text-red-300 font-semibold px-1">
+                          <div className="flex items-center gap-2 flex-wrap app-inset p-2 rounded-xl border-red-500/30">
+                            <span className="text-xs text-red-600 dark:text-red-300 font-semibold px-1">
                               Confirmar cancelamento?
                             </span>
                             <button
@@ -759,7 +782,7 @@ export function ClientPortal({
                             <button
                               type="button"
                               onClick={() => setConfirmCancelId(null)}
-                              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-gray-200 text-xs cursor-pointer"
+                              className="px-3 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-white/10 dark:hover:bg-white/15 text-slate-800 dark:text-gray-200 text-xs cursor-pointer"
                             >
                               Voltar
                             </button>
@@ -785,11 +808,16 @@ export function ClientPortal({
                   id={`step-ind-${n}`}
                   className={`h-1.5 rounded-full transition-all ${
                     step !== 5 && n <= step
-                      ? 'bg-amber-500'
+                      ? ''
                       : step === 5
-                        ? 'bg-amber-500'
-                        : 'bg-white/10'
+                        ? ''
+                        : 'bg-slate-200 dark:bg-white/10'
                   }`}
+                  style={
+                    step === 5 || n <= step
+                      ? { background: 'var(--brand-primary)' }
+                      : undefined
+                  }
                 />
               ))}
             </div>
@@ -798,11 +826,11 @@ export function ClientPortal({
             {step === 1 && (
               <section id="booking-step-1" className="fade-in">
                 <div className="mb-5">
-                  <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                  <span className="text-xs font-bold uppercase tracking-wider brand-text">
                     Passo 1 de 4
                   </span>
-                  <h2 className="text-2xl font-bold text-white mt-1">Escolha o Serviço</h2>
-                  <p className="text-xs text-gray-400 mt-0.5">
+                  <h2 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">Escolha o Serviço</h2>
+                  <p className="text-xs text-slate-500 dark:text-gray-400 mt-0.5">
                     Selecione o atendimento desejado abaixo
                   </p>
                 </div>
@@ -814,26 +842,26 @@ export function ClientPortal({
                     <div
                       key={srv.id}
                       onClick={() => handleSelectService(srv)}
-                      className="card-surface hover:border-amber-500/60 rounded-2xl p-5 cursor-pointer transition group flex flex-col justify-between"
+                      className="card-surface hover:border-[var(--brand-primary)] rounded-2xl p-5 cursor-pointer transition group flex flex-col justify-between"
                     >
                       <div>
                         <div className="flex items-start justify-between gap-2">
-                          <h3 className="font-bold text-white group-hover:text-amber-400 transition">
+                          <h3 className="font-bold text-slate-900 dark:text-white group-hover:text-[var(--brand-accent)] transition">
                             {srv.name}
                           </h3>
-                          <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-400 font-bold text-xs shrink-0">
+                          <span className="px-2.5 py-1 rounded-lg brand-pill font-bold text-xs shrink-0">
                             {formatBRL(srv.price)}
                           </span>
                         </div>
-                        <p className="text-xs text-gray-400 mt-2">
+                        <p className="text-xs text-slate-500 dark:text-gray-400 mt-2">
                           {srv.desc || 'Atendimento personalizado'}
                         </p>
                       </div>
-                      <div className="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-xs text-gray-400">
+                      <div className="mt-4 pt-3 border-t border-slate-200 dark:border-white/5 flex items-center justify-between text-xs text-slate-500 dark:text-gray-400">
                         <span>
                           <i className="fa-regular fa-clock mr-1" /> {srv.duration} min
                         </span>
-                        <span className="text-amber-400 font-semibold group-hover:translate-x-1 transition">
+                        <span className="brand-text font-semibold group-hover:translate-x-1 transition">
                           Selecionar <i className="fa-solid fa-chevron-right ml-0.5" />
                         </span>
                       </div>
@@ -848,15 +876,15 @@ export function ClientPortal({
               <section id="booking-step-2" className="fade-in">
                 <div className="flex items-center justify-between mb-5">
                   <div>
-                    <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                    <span className="text-xs font-bold uppercase tracking-wider brand-text">
                       Passo 2 de 4
                     </span>
-                    <h2 className="text-2xl font-bold text-white mt-1">Escolha o Barbeiro</h2>
+                    <h2 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">Escolha o Barbeiro</h2>
                   </div>
                   <button
                     type="button"
                     onClick={() => setStep(1)}
-                    className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs sm:text-sm text-gray-300 hover:text-white flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/5 dark:hover:bg-white/10 text-xs sm:text-sm text-slate-700 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white flex items-center gap-1.5 cursor-pointer"
                   >
                     <i className="fa-solid fa-arrow-left" /> Voltar
                   </button>
@@ -866,7 +894,7 @@ export function ClientPortal({
                   className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
                 >
                   {activeBarbers.length === 0 ? (
-                    <p className="col-span-full text-sm text-gray-400">
+                    <p className="col-span-full text-sm text-slate-500 dark:text-gray-400">
                       Nenhum profissional ativo no momento.
                     </p>
                   ) : (
@@ -874,17 +902,17 @@ export function ClientPortal({
                       <div
                         key={b.id}
                         onClick={() => handleSelectBarber(b)}
-                        className="card-surface hover:border-amber-500/60 rounded-2xl p-5 cursor-pointer transition group flex items-center gap-4"
+                        className="card-surface hover:border-[var(--brand-primary)] rounded-2xl p-5 cursor-pointer transition group flex items-center gap-4"
                       >
-                        <div className="w-14 h-14 rounded-2xl gold-gradient text-black font-bold text-xl flex items-center justify-center shrink-0">
+                        <div className="w-14 h-14 rounded-2xl gold-gradient font-bold text-xl flex items-center justify-center shrink-0">
                           {b.name.charAt(0).toUpperCase()}
                         </div>
                         <div className="min-w-0">
-                          <h3 className="font-bold text-white group-hover:text-amber-400 transition truncate">
+                          <h3 className="font-bold text-slate-900 dark:text-white group-hover:text-[var(--brand-accent)] transition truncate">
                             {b.name}
                           </h3>
-                          <p className="text-xs text-gray-400 truncate">{b.role}</p>
-                          <span className="inline-block mt-2 text-[11px] text-emerald-400 font-medium">
+                          <p className="text-xs text-slate-500 dark:text-gray-400 truncate">{b.role}</p>
+                          <span className="inline-block mt-2 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
                             <i className="fa-solid fa-circle text-[7px] mr-1" /> Disponível
                           </span>
                         </div>
@@ -900,22 +928,22 @@ export function ClientPortal({
               <section id="booking-step-3" className="fade-in">
                 <div className="flex items-center justify-between mb-5">
                   <div>
-                    <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                    <span className="text-xs font-bold uppercase tracking-wider brand-text">
                       Passo 3 de 4
                     </span>
-                    <h2 className="text-2xl font-bold text-white mt-1">Data e Horário</h2>
+                    <h2 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">Data e Horário</h2>
                   </div>
                   <button
                     type="button"
                     onClick={() => setStep(2)}
-                    className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs sm:text-sm text-gray-300 hover:text-white flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/5 dark:hover:bg-white/10 text-xs sm:text-sm text-slate-700 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white flex items-center gap-1.5 cursor-pointer"
                   >
                     <i className="fa-solid fa-arrow-left" /> Voltar
                   </button>
                 </div>
 
                 <div className="card-surface rounded-2xl p-5 mb-6">
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-gray-400 mb-2">
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-gray-400 mb-2">
                     Selecione o Dia
                   </label>
                   <input
@@ -924,15 +952,15 @@ export function ClientPortal({
                     min={todayStr}
                     value={draft.date}
                     onChange={(e) => setDraft((prev) => ({ ...prev, date: e.target.value }))}
-                    className="w-full sm:w-64 bg-[#0B0C0E] border border-white/15 rounded-xl px-4 py-2.5 text-white focus:outline-none focus:border-amber-500"
+                    className="w-full sm:w-64 app-inset rounded-xl px-4 py-2.5 text-slate-900 dark:text-white brand-focus"
                   />
-                  <p id="client-day-status" className="text-xs text-gray-400 mt-2.5">
+                  <p id="client-day-status" className="text-xs text-slate-500 dark:text-gray-400 mt-2.5">
                     {step3Data?.statusNode}
                   </p>
                 </div>
 
                 <div id="client-slots-container" className="card-surface rounded-2xl p-5">
-                  <h3 className="text-sm font-semibold text-gray-300 mb-4">Horários Disponíveis</h3>
+                  <h3 className="text-sm font-semibold text-slate-700 dark:text-gray-300 mb-4">Horários Disponíveis</h3>
                   {step3Data?.absenceBanner}
                   <div
                     id="client-slots-grid"
@@ -949,17 +977,17 @@ export function ClientPortal({
               <section id="booking-step-4" className="fade-in">
                 <div className="flex items-center justify-between mb-5">
                   <div>
-                    <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                    <span className="text-xs font-bold uppercase tracking-wider brand-text">
                       Passo 4 de 4
                     </span>
-                    <h2 className="text-2xl font-bold text-white mt-1">
+                    <h2 className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
                       Seus Dados e Confirmação
                     </h2>
                   </div>
                   <button
                     type="button"
                     onClick={() => setStep(3)}
-                    className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs sm:text-sm text-gray-300 hover:text-white flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/5 dark:hover:bg-white/10 text-xs sm:text-sm text-slate-700 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white flex items-center gap-1.5 cursor-pointer"
                   >
                     <i className="fa-solid fa-arrow-left" /> Voltar
                   </button>
@@ -971,7 +999,7 @@ export function ClientPortal({
                     className="lg:col-span-3 card-surface rounded-2xl p-6 space-y-4"
                   >
                     <div>
-                      <label className="block text-xs font-semibold text-gray-400 mb-1.5">
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-gray-400 mb-1.5">
                         Seu Nome Completo *
                       </label>
                       <input
@@ -981,11 +1009,11 @@ export function ClientPortal({
                         value={clientName}
                         onChange={(e) => setClientName(e.target.value)}
                         placeholder="Ex: Carlos Eduardo"
-                        className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-amber-500"
+                        className="w-full app-inset rounded-xl px-4 py-3 text-slate-900 dark:text-white brand-focus"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-gray-400 mb-1.5">
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-gray-400 mb-1.5">
                         WhatsApp / Celular (com DDD) *
                       </label>
                       <input
@@ -995,11 +1023,11 @@ export function ClientPortal({
                         value={clientPhone}
                         onChange={(e) => setClientPhone(formatPhoneInput(e.target.value))}
                         placeholder="(38) 99999-9999"
-                        className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-amber-500"
+                        className="w-full app-inset rounded-xl px-4 py-3 text-slate-900 dark:text-white brand-focus"
                       />
                     </div>
                     <div>
-                      <label htmlFor="booking-client-notes" className="block text-xs font-semibold text-gray-400 mb-1.5">
+                      <label htmlFor="booking-client-notes" className="block text-xs font-semibold text-slate-600 dark:text-gray-400 mb-1.5">
                         Observações (opcional)
                       </label>
                       <input
@@ -1008,22 +1036,22 @@ export function ClientPortal({
                         value={clientNotes}
                         onChange={(e) => setClientNotes(e.target.value)}
                         placeholder="Ex: Degradê navalhado, barba alinhada..."
-                        className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-amber-500"
+                        className="w-full app-inset rounded-xl px-4 py-3 text-slate-900 dark:text-white brand-focus"
                       />
                     </div>
                     <label
                       htmlFor="booking-whatsapp-consent"
-                      className="flex items-start gap-2.5 p-3 rounded-xl bg-[#0B0C0E] border border-white/10 text-xs text-gray-300 cursor-pointer"
+                      className="flex items-start gap-2.5 p-3 rounded-xl app-inset text-xs text-slate-600 dark:text-gray-300 cursor-pointer"
                     >
                       <input
                         type="checkbox"
                         id="booking-whatsapp-consent"
                         checked={whatsappConsent}
                         onChange={(e) => setWhatsappConsent(e.target.checked)}
-                        className="mt-0.5 accent-amber-500 rounded"
+                        className="mt-0.5 accent-[var(--brand-primary)] rounded"
                       />
                       <span>
-                        <strong className="text-white block">
+                        <strong className="text-slate-900 dark:text-white block">
                           Consentimento de mensagens via WhatsApp
                         </strong>
                         Autorizo receber confirmação e lembrete de horário deste atendimento pelo
@@ -1032,50 +1060,50 @@ export function ClientPortal({
                     </label>
                     <button
                       type="submit"
-                      className="w-full py-3.5 rounded-xl gold-gradient text-black font-bold text-sm sm:text-base shadow-lg shadow-amber-500/20 hover:brightness-110 transition cursor-pointer"
+                      className="w-full py-3.5 rounded-xl gold-gradient font-bold text-sm sm:text-base shadow-lg hover:brightness-110 transition cursor-pointer"
                     >
                       <i className="fa-solid fa-check-circle mr-1.5" /> Confirmar Agendamento
                     </button>
                   </form>
 
                   <div className="lg:col-span-2 card-surface rounded-2xl p-6 h-fit space-y-4">
-                    <h3 className="font-bold text-white border-b border-white/10 pb-3">
+                    <h3 className="font-bold text-slate-900 dark:text-white border-b border-slate-200 dark:border-white/10 pb-3">
                       Resumo da Reserva
                     </h3>
                     <div className="space-y-3 text-sm">
                       <div className="flex justify-between gap-2">
-                        <span className="text-gray-400">Serviço:</span>
-                        <span id="summary-service" className="font-semibold text-white text-right">
+                        <span className="text-slate-500 dark:text-gray-400">Serviço:</span>
+                        <span id="summary-service" className="font-semibold text-slate-900 dark:text-white text-right">
                           {draft.service?.name || '-'}
                         </span>
                       </div>
                       <div className="flex justify-between gap-2">
-                        <span className="text-gray-400">Duração:</span>
-                        <span className="font-semibold text-white text-right">
+                        <span className="text-slate-500 dark:text-gray-400">Duração:</span>
+                        <span className="font-semibold text-slate-900 dark:text-white text-right">
                           {draft.service?.duration || 30} min
                         </span>
                       </div>
                       <div className="flex justify-between gap-2">
-                        <span className="text-gray-400">Barbeiro:</span>
-                        <span id="summary-barber" className="font-semibold text-white text-right">
+                        <span className="text-slate-500 dark:text-gray-400">Barbeiro:</span>
+                        <span id="summary-barber" className="font-semibold text-slate-900 dark:text-white text-right">
                           {draft.barber?.name || '-'}
                         </span>
                       </div>
                       <div className="flex justify-between gap-2">
-                        <span className="text-gray-400">Data:</span>
-                        <span id="summary-date" className="font-semibold text-white">
+                        <span className="text-slate-500 dark:text-gray-400">Data:</span>
+                        <span id="summary-date" className="font-semibold text-slate-900 dark:text-white">
                           {draft.date.split('-').reverse().join('/')}
                         </span>
                       </div>
                       <div className="flex justify-between gap-2">
-                        <span className="text-gray-400">Horário:</span>
-                        <span id="summary-time" className="font-semibold text-amber-400">
+                        <span className="text-slate-500 dark:text-gray-400">Horário:</span>
+                        <span id="summary-time" className="font-semibold brand-text">
                           {draft.time || '-'}
                         </span>
                       </div>
-                      <div className="flex justify-between border-t border-white/10 pt-3 text-base">
-                        <span className="text-gray-300 font-semibold">Total:</span>
-                        <span id="summary-price" className="font-bold text-amber-400">
+                      <div className="flex justify-between border-t border-slate-200 dark:border-white/10 pt-3 text-base">
+                        <span className="text-slate-700 dark:text-gray-300 font-semibold">Total:</span>
+                        <span id="summary-price" className="font-bold brand-text">
                           {formatBRL(draft.service?.price)}
                         </span>
                       </div>
@@ -1091,33 +1119,33 @@ export function ClientPortal({
                 id="booking-step-success"
                 className="fade-in max-w-lg mx-auto text-center card-surface rounded-2xl p-8"
               >
-                <div className="w-16 h-16 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-3xl mx-auto mb-4">
+                <div className="w-16 h-16 rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center text-3xl mx-auto mb-4">
                   <i className="fa-solid fa-check" />
                 </div>
-                <h2 className="text-2xl font-bold text-white">Agendamento Enviado!</h2>
-                <p className="text-sm text-gray-400 mt-2">
+                <h2 className="text-2xl font-bold text-slate-900 dark:text-white">Agendamento Enviado!</h2>
+                <p className="text-sm text-slate-500 dark:text-gray-400 mt-2">
                   Seu horário já está reservado e aguardando confirmação do profissional. Você pode
                   consultá-lo ou cancelar a qualquer momento usando seu número de celular.
                 </p>
                 <div
                   id="success-details"
-                  className="bg-[#0B0C0E] rounded-xl p-4 my-6 text-left text-sm space-y-2 border border-white/10"
+                  className="app-inset rounded-xl p-4 my-6 text-left text-sm space-y-2"
                 >
                   <p>
-                    <span className="text-gray-400">Cliente:</span>{' '}
-                    <strong>{confirmedAppt.clientName}</strong>
+                    <span className="text-slate-500 dark:text-gray-400">Cliente:</span>{' '}
+                    <strong className="text-slate-900 dark:text-white">{confirmedAppt.clientName}</strong>
                   </p>
                   <p>
-                    <span className="text-gray-400">Serviço:</span>{' '}
-                    <strong>{confirmedAppt.serviceName}</strong> ({formatBRL(confirmedAppt.price)})
+                    <span className="text-slate-500 dark:text-gray-400">Serviço:</span>{' '}
+                    <strong className="text-slate-900 dark:text-white">{confirmedAppt.serviceName}</strong> ({formatBRL(confirmedAppt.price)})
                   </p>
                   <p>
-                    <span className="text-gray-400">Profissional:</span>{' '}
-                    <strong>{confirmedAppt.barberName}</strong>
+                    <span className="text-slate-500 dark:text-gray-400">Profissional:</span>{' '}
+                    <strong className="text-slate-900 dark:text-white">{confirmedAppt.barberName}</strong>
                   </p>
                   <p>
-                    <span className="text-gray-400">Data e Hora:</span>{' '}
-                    <strong className="text-amber-400">
+                    <span className="text-slate-500 dark:text-gray-400">Data e Hora:</span>{' '}
+                    <strong className="brand-text">
                       {successDateBr} às {confirmedAppt.time}
                     </strong>
                   </p>
@@ -1135,14 +1163,14 @@ export function ClientPortal({
                   <button
                     type="button"
                     onClick={() => setPortalView('history')}
-                    className="flex-1 py-3 rounded-xl bg-amber-500/15 hover:bg-amber-500 text-amber-400 hover:text-black border border-amber-500/30 font-semibold text-sm cursor-pointer transition"
+                    className="flex-1 py-3 rounded-xl brand-pill hover:brightness-110 font-semibold text-sm cursor-pointer transition"
                   >
                     Ver Meus Agendamentos
                   </button>
                   <button
                     type="button"
                     onClick={resetBooking}
-                    className="flex-1 py-3 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold text-sm cursor-pointer"
+                    className="flex-1 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/15 text-slate-800 dark:text-white font-semibold text-sm cursor-pointer"
                   >
                     Novo Agendamento
                   </button>
@@ -1154,8 +1182,8 @@ export function ClientPortal({
 
         {/* Horários de Funcionamento no Rodapé do Cliente */}
         <div className="mt-10 card-surface rounded-2xl p-5">
-          <h3 className="text-sm font-bold text-white mb-3 flex items-center gap-2">
-            <i className="fa-regular fa-clock text-amber-400" /> Horários de Funcionamento
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-3 flex items-center gap-2">
+            <i className="fa-regular fa-clock brand-text" /> Horários de Funcionamento
           </h3>
           <div
             id="client-hours-summary"
@@ -1164,15 +1192,15 @@ export function ClientPortal({
             {s.hours.map((h) => (
               <div
                 key={h.day}
-                className="p-2.5 rounded-xl bg-[#0B0C0E] border border-white/5 flex items-center justify-between"
+                className="p-2.5 rounded-xl app-inset flex items-center justify-between"
               >
-                <span className="text-gray-400 font-medium">{h.day.split('-')[0]}</span>
+                <span className="text-slate-500 dark:text-gray-400 font-medium">{h.day.split('-')[0]}</span>
                 {h.open ? (
-                  <span className="text-white font-semibold">
+                  <span className="text-slate-900 dark:text-white font-semibold">
                     {h.start} – {h.end}
                   </span>
                 ) : (
-                  <span className="text-red-400 font-semibold">Fechado</span>
+                  <span className="text-red-600 dark:text-red-400 font-semibold">Fechado</span>
                 )}
               </div>
             ))}
@@ -1184,17 +1212,17 @@ export function ClientPortal({
       {phoneModalOpen && (
         <div
           id="modal-client-phone-popup"
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
         >
-          <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4 border border-amber-500/30 fade-in">
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+          <div className="card-surface rounded-2xl max-w-md w-full p-6 space-y-4 brand-border fade-in">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-3">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl gold-gradient text-black flex items-center justify-center font-bold text-lg shrink-0">
+                <div className="w-10 h-10 rounded-xl gold-gradient flex items-center justify-center font-bold text-lg shrink-0">
                   <i className="fa-solid fa-mobile-screen-button" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-white text-base">Bem-vindo à {s.name}</h3>
-                  <p className="text-xs text-gray-400">
+                  <h3 className="font-bold text-slate-900 dark:text-white text-base">Bem-vindo à {s.name}</h3>
+                  <p className="text-xs text-slate-500 dark:text-gray-400">
                     Seu celular é seu código para agendar e acompanhar horários
                   </p>
                 </div>
@@ -1203,7 +1231,7 @@ export function ClientPortal({
                 type="button"
                 onClick={() => setPhoneModalOpen(false)}
                 aria-label="Fechar"
-                className="text-gray-400 hover:text-white cursor-pointer"
+                className="text-slate-400 hover:text-slate-700 dark:text-gray-400 dark:hover:text-white cursor-pointer"
               >
                 <i className="fa-solid fa-xmark" />
               </button>
@@ -1211,7 +1239,7 @@ export function ClientPortal({
 
             <form onSubmit={handleSubmitPhonePopup} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-gray-300 mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-gray-300 mb-1.5">
                   Digite seu Celular / WhatsApp (com DDD) *
                 </label>
                 <input
@@ -1225,10 +1253,10 @@ export function ClientPortal({
                     if (phoneError) setPhoneError('');
                   }}
                   placeholder="(38) 99999-9999"
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-4 py-3 text-base text-white focus:outline-none focus:border-amber-500"
+                  className="w-full app-inset rounded-xl px-4 py-3 text-base text-slate-900 dark:text-white brand-focus"
                 />
-                {phoneError && <p className="text-xs text-red-400 mt-1.5">{phoneError}</p>}
-                <p className="text-[11px] text-gray-400 mt-2">
+                {phoneError && <p className="text-xs text-red-600 dark:text-red-400 mt-1.5">{phoneError}</p>}
+                <p className="text-[11px] text-slate-500 dark:text-gray-400 mt-2">
                   Com o celular informado, você verá todos os seus agendamentos já feitos, poderá
                   cancelar se precisar ou fazer um novo agendamento.
                 </p>
@@ -1236,7 +1264,7 @@ export function ClientPortal({
 
               <button
                 type="submit"
-                className="w-full py-3 rounded-xl gold-gradient text-black font-bold text-sm shadow-lg shadow-amber-500/20 hover:brightness-110 transition cursor-pointer"
+                className="w-full py-3 rounded-xl gold-gradient font-bold text-sm shadow-lg hover:brightness-110 transition cursor-pointer"
               >
                 <i className="fa-solid fa-arrow-right-to-bracket mr-1.5" /> Continuar com meu
                 Celular
@@ -1245,7 +1273,7 @@ export function ClientPortal({
               <button
                 type="button"
                 onClick={() => setPhoneModalOpen(false)}
-                className="w-full py-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-medium transition cursor-pointer"
+                className="w-full py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/5 dark:hover:bg-white/10 text-slate-700 dark:text-gray-300 text-xs font-medium transition cursor-pointer"
               >
                 Continuar sem informar agora
               </button>

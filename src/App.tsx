@@ -18,6 +18,7 @@ import {
   ExpenseItem,
   FinancialEntryItem,
   PaymentMethod,
+  PlatformMasterItem,
   ServiceItem,
   ShopSettings,
   StaffRole,
@@ -50,7 +51,7 @@ import {
 import {
   auth,
   getSlotDocId,
-  resolveFirebaseAccess,
+  resolveDetailedFirebaseAccess,
   signInWithGoogleAdmin,
   signOutFirebase,
 } from './firebase';
@@ -63,10 +64,12 @@ import {
   createIsolatedCompanyInCloud,
   deleteAccessUserFromCloud,
   deleteCompanyFromCloud,
+  deletePlatformMasterFromCloud,
   deleteSingleDoc,
   getClientHistoryPath,
   getUserOnboardingStatus,
   isValidPhoneKey,
+  provisionSelfOnboardCompanyInCloud,
   PublicBookingDoc,
   PublicCancellationDoc,
   sanitizeFirestoreId,
@@ -90,10 +93,16 @@ import {
   subscribeAccessUsers,
   subscribeAdminCloudData,
   subscribeCompanies,
+  subscribePlatformMasters,
   subscribePublicCloudData,
   syncBusySlot,
   tenantDocPath,
+  toggleAccessUserSuspendedInCloud,
+  toggleCompanySuspendedInCloud,
+  togglePlatformMasterActiveInCloud,
+  updateCompanyNameInCloud,
   upsertAccessUserInCloud,
+  upsertPlatformMasterInCloud,
   writeSingleDoc,
 } from './services/firestoreSync';
 import { ToastContainer } from './components/ToastContainer';
@@ -101,8 +110,16 @@ import { ClientPortal } from './components/ClientPortal';
 import { LoginModal } from './components/LoginModal';
 import { AdminPanel } from './components/AdminPanel';
 import { getEmailOnboardingStorageKey } from './components/GuidedTourWizard';
+import {
+  applyThemeAndPaletteToDocument,
+  DEFAULT_BRAND_PRIMARY,
+  DEFAULT_BRAND_SECONDARY,
+  DEFAULT_THEME_MODE,
+  ThemeMode,
+} from './utils/logoPalette';
 
 const ACTIVE_TENANT_SESSION_KEY = 'fsena_active_tenant_id';
+const getClientThemeStorageKey = (tenantId: string) => `fsena_client_theme_mode_${tenantId}`;
 
 function readStoredStaffSession(): StaffSession | null {
   try {
@@ -177,6 +194,7 @@ export default function App() {
 
   const [companies, setCompanies] = useState<CompanyItem[]>([]);
   const [accessUsers, setAccessUsers] = useState<CompanyAccessUser[]>([]);
+  const [platformMasters, setPlatformMasters] = useState<PlatformMasterItem[]>([]);
 
   const [busySlots, setBusySlots] = useState<BusySlotItem[]>([]);
   const [viewMode, setViewMode] = useState<'client' | 'admin'>('client');
@@ -185,6 +203,13 @@ export default function App() {
   const [needsEmailOnboarding, setNeedsEmailOnboarding] = useState<boolean>(false);
   const [onboardingProfileName, setOnboardingProfileName] = useState<string>('');
   const [onboardingProfilePhone, setOnboardingProfilePhone] = useState<string>('');
+  const [clientThemeOverride, setClientThemeOverride] = useState<ThemeMode | null>(() => {
+    const saved = safeStorage.get(getClientThemeStorageKey(activeTenantId));
+    return saved === 'light' || saved === 'dark' ? saved : null;
+  });
+  const [appearancePreview, setAppearancePreview] = useState<Partial<
+    Pick<ShopSettings, 'themeMode' | 'brandPrimary' | 'brandSecondary'>
+  > | null>(null);
   const checkedOnboardingEmailRef = useRef<string | null>(null);
   const processingBookingIdsRef = useRef<Set<string>>(new Set());
   const processingCancellationIdsRef = useRef<Set<string>>(new Set());
@@ -220,10 +245,31 @@ export default function App() {
     activeTenantIdRef.current = normalized;
     setActiveTenantId(normalized);
     safeSession.set(ACTIVE_TENANT_SESSION_KEY, normalized);
+    setAppearancePreview(null);
+    const savedTheme = safeStorage.get(getClientThemeStorageKey(normalized));
+    setClientThemeOverride(savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : null);
     const nextState = loadAppState(normalized);
     stateRef.current = nextState;
     setState(nextState);
   }, []);
+
+  const shopThemeMode: ThemeMode =
+    state.settings.themeMode === 'light' ? 'light' : DEFAULT_THEME_MODE;
+  const effectiveThemeMode: ThemeMode =
+    appearancePreview?.themeMode ??
+    (viewMode === 'client' ? (clientThemeOverride ?? shopThemeMode) : shopThemeMode);
+  const effectiveBrandPrimary =
+    appearancePreview?.brandPrimary || state.settings.brandPrimary || DEFAULT_BRAND_PRIMARY;
+  const effectiveBrandSecondary =
+    appearancePreview?.brandSecondary || state.settings.brandSecondary || DEFAULT_BRAND_SECONDARY;
+
+  useEffect(() => {
+    applyThemeAndPaletteToDocument({
+      themeMode: effectiveThemeMode,
+      brandPrimary: effectiveBrandPrimary,
+      brandSecondary: effectiveBrandSecondary,
+    });
+  }, [effectiveThemeMode, effectiveBrandPrimary, effectiveBrandSecondary]);
 
   useEffect(() => {
     document.title = `${state.settings.name} — Agendamento & Gestão`;
@@ -263,14 +309,15 @@ export default function App() {
     []
   );
 
-  // Listen to Firebase Auth session & resolve role/company access
+  // Listen to Firebase Auth session & resolve role/company access (or self-onboard new Google accounts)
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
         try {
-          const access = await resolveFirebaseAccess(user);
-          if (access) {
+          const res = await resolveDetailedFirebaseAccess(user);
+          if (res.status === 'granted') {
+            const access = res.session;
             setAccessProfile(access);
             setIsCloudAdmin(true);
             setIsAuthenticated(true);
@@ -279,6 +326,26 @@ export default function App() {
               applyActiveTenant(access.companyId);
             }
             void evaluateEmailOnboarding(user, access);
+          } else if (res.status === 'new_user') {
+            const provisioned = await provisionSelfOnboardCompanyInCloud({
+              email: res.email,
+              ownerName: res.displayName,
+            });
+            setAccessProfile(provisioned);
+            setIsCloudAdmin(true);
+            setIsAuthenticated(true);
+            safeSession.set(AUTH_KEY, 'true');
+            applyActiveTenant(provisioned.companyId);
+            void evaluateEmailOnboarding(user, provisioned);
+          } else if (res.status === 'suspended') {
+            setAccessProfile(null);
+            setIsCloudAdmin(false);
+            setIsAuthenticated(false);
+            safeSession.remove(AUTH_KEY);
+            safeStorage.remove(AUTH_KEY);
+            setNeedsEmailOnboarding(false);
+            await signOutFirebase();
+            showToast(res.reason, 'error');
           } else {
             setAccessProfile(null);
             setIsCloudAdmin(false);
@@ -297,13 +364,14 @@ export default function App() {
       setAuthReady(true);
     });
     return unsub;
-  }, [applyActiveTenant, evaluateEmailOnboarding]);
+  }, [applyActiveTenant, evaluateEmailOnboarding, showToast]);
 
-  // Subscribe to companies & Gmail access list based on current user role
+  // Subscribe to companies, Gmail access list & delegated platform masters
   useEffect(() => {
     if (!authReady || !isCloudAdmin || !accessProfile) {
       setCompanies([]);
       setAccessUsers([]);
+      setPlatformMasters([]);
       return;
     }
     const unsubCompanies = subscribeCompanies(
@@ -316,9 +384,14 @@ export default function App() {
       accessProfile.companyId,
       setAccessUsers
     );
+    const unsubMasters = subscribePlatformMasters(
+      accessProfile.role === 'master',
+      setPlatformMasters
+    );
     return () => {
       unsubCompanies();
       unsubUsers();
+      unsubMasters();
     };
   }, [authReady, isCloudAdmin, accessProfile]);
 
@@ -681,14 +754,31 @@ export default function App() {
   const handleGoogleLogin = async (): Promise<{ ok: boolean; error?: string }> => {
     try {
       const user = await signInWithGoogleAdmin();
-      const access = await resolveFirebaseAccess(user);
-      if (!access) {
+      const res = await resolveDetailedFirebaseAccess(user);
+      if (res.status === 'suspended') {
+        await signOutFirebase();
+        return { ok: false, error: res.reason };
+      }
+      if (res.status === 'unverified') {
         await signOutFirebase();
         return {
           ok: false,
-          error: `A conta ${user.email || ''} não tem permissão de acesso em nenhuma empresa cadastrada.`,
+          error: 'Sua conta Google precisa estar com o e-mail verificado para acessar.',
         };
       }
+
+      let access: AccessSessionInfo;
+      let wasNewUser = false;
+      if (res.status === 'new_user') {
+        access = await provisionSelfOnboardCompanyInCloud({
+          email: res.email,
+          ownerName: res.displayName,
+        });
+        wasNewUser = true;
+      } else {
+        access = res.session;
+      }
+
       setFirebaseUser(user);
       setAccessProfile(access);
       setIsCloudAdmin(true);
@@ -704,7 +794,11 @@ export default function App() {
       safeStorage.set(AUTH_KEY, 'true');
       setLoginModalOpen(false);
       setViewMode('admin');
-      showToast('Conectado à nuvem! Sincronização automática ativada.');
+      showToast(
+        wasNewUser
+          ? 'Ambiente criado na nuvem! Complete seu primeiro acesso no Onboard.'
+          : 'Conectado à nuvem! Sincronização automática ativada.'
+      );
       return { ok: true };
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Erro ao conectar com Google.';
@@ -831,6 +925,89 @@ export default function App() {
       showToast(`Acesso removido para ${email}.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Erro ao remover acesso.', 'error');
+    }
+  };
+
+  const handleToggleCompanySuspended = async (
+    companyId: string,
+    suspended: boolean
+  ): Promise<void> => {
+    if (accessProfile?.role !== 'master') {
+      showToast('Apenas o Proprietário Master pode suspender ou reativar empresas.', 'error');
+      return;
+    }
+    try {
+      await toggleCompanySuspendedInCloud(companyId, suspended);
+      showToast(suspended ? 'Empresa suspensa com sucesso.' : 'Empresa reativada!');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao atualizar status da empresa.', 'error');
+    }
+  };
+
+  const handleToggleAccessUserSuspended = async (
+    email: string,
+    suspended: boolean
+  ): Promise<void> => {
+    if (!accessProfile || accessProfile.role === 'secundario') {
+      showToast('Você não tem permissão para suspender ou reativar usuários.', 'error');
+      return;
+    }
+    try {
+      await toggleAccessUserSuspendedInCloud(email, suspended);
+      showToast(suspended ? `Acesso suspenso para ${email}.` : `Acesso reativado para ${email}!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao atualizar acesso.', 'error');
+    }
+  };
+
+  const handleAddPlatformMaster = async (params: {
+    email: string;
+    name?: string;
+  }): Promise<boolean> => {
+    if (accessProfile?.role !== 'master') {
+      showToast('Apenas um Administrador Master pode delegar novos Masters.', 'error');
+      return false;
+    }
+    try {
+      await upsertPlatformMasterInCloud({
+        email: params.email,
+        name: params.name,
+        createdByEmail: accessProfile.email,
+      });
+      showToast(`Master adicionado para ${params.email.trim().toLowerCase()}!`);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao adicionar Master.', 'error');
+      return false;
+    }
+  };
+
+  const handleTogglePlatformMasterActive = async (
+    email: string,
+    active: boolean
+  ): Promise<void> => {
+    if (accessProfile?.role !== 'master') {
+      showToast('Apenas um Administrador Master pode suspender ou reativar Masters.', 'error');
+      return;
+    }
+    try {
+      await togglePlatformMasterActiveInCloud(email, active);
+      showToast(active ? `Master ${email} reativado!` : `Master ${email} suspenso.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao atualizar Master.', 'error');
+    }
+  };
+
+  const handleDeletePlatformMaster = async (email: string): Promise<void> => {
+    if (accessProfile?.role !== 'master') {
+      showToast('Apenas um Administrador Master pode remover Masters.', 'error');
+      return;
+    }
+    try {
+      await deletePlatformMasterFromCloud(email);
+      showToast(`Master ${email} removido da plataforma.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao remover Master.', 'error');
     }
   };
 
@@ -3066,6 +3243,7 @@ export default function App() {
 
   const handleSaveSettings = (settings: ShopSettings) => {
     const current = stateRef.current;
+    setAppearancePreview(null);
     updateState((prev) => ({ ...prev, settings }));
 
     if (isCloudAdmin) {
@@ -3087,10 +3265,35 @@ export default function App() {
           ),
         },
       ]);
+      if (tenantId !== INDIVIDUAL_TENANT_ID && settings.name.trim()) {
+        void updateCompanyNameInCloud(tenantId, settings.name.trim());
+      }
     }
 
     showToast('Configurações da barbearia salvas!');
   };
+
+  const handleToggleThemeMode = useCallback(() => {
+    const nextMode: ThemeMode = effectiveThemeMode === 'dark' ? 'light' : 'dark';
+    if (viewMode === 'client') {
+      setClientThemeOverride(nextMode);
+      safeStorage.set(getClientThemeStorageKey(activeTenantIdRef.current), nextMode);
+      return;
+    }
+    setAppearancePreview((prev) => (prev ? { ...prev, themeMode: nextMode } : null));
+    const nextSettings: ShopSettings = {
+      ...stateRef.current.settings,
+      themeMode: nextMode,
+    };
+    updateState((prev) => ({ ...prev, settings: nextSettings }));
+    if (isCloudAdmin) {
+      void writeSingleDoc(
+        tenantDocPath(activeTenantIdRef.current, 'shop_public/info'),
+        serializeShopPublic(nextSettings)
+      );
+    }
+    showToast(nextMode === 'light' ? 'Modo claro ativado!' : 'Modo escuro ativado!');
+  }, [effectiveThemeMode, isCloudAdmin, showToast, updateState, viewMode]);
 
   const resolvedStaffRole: StaffRole = 'proprietario';
   const resolvedBarberId = undefined;
@@ -3107,6 +3310,8 @@ export default function App() {
           state={state}
           tenantId={activeTenantId}
           busySlots={busySlots}
+          themeMode={effectiveThemeMode}
+          onToggleThemeMode={handleToggleThemeMode}
           onRequestBarberArea={handleRequestBarberArea}
           onConfirmBooking={handleClientBooking}
           onCancelClientAppointment={handleCancelClientAppointment}
@@ -3117,7 +3322,13 @@ export default function App() {
           staffRole={resolvedStaffRole}
           loggedBarberId={resolvedBarberId}
           loggedUserName={resolvedUserDisplayName}
-          onSwitchToClientView={() => setViewMode('client')}
+          themeMode={effectiveThemeMode}
+          onToggleThemeMode={handleToggleThemeMode}
+          onPreviewAppearance={setAppearancePreview}
+          onSwitchToClientView={() => {
+            setAppearancePreview(null);
+            setViewMode('client');
+          }}
           onLogout={handleLogout}
           onUpdateApptStatus={handleUpdateApptStatus}
           onCompleteAppointment={handleCompleteAppointment}
@@ -3162,11 +3373,17 @@ export default function App() {
           activeTenantId={activeTenantId}
           companies={companies}
           accessUsers={accessUsers}
+          platformMasters={platformMasters}
           onSwitchTenant={handleSwitchTenant}
           onCreateCompany={handleCreateCompany}
+          onToggleCompanySuspended={handleToggleCompanySuspended}
           onDeleteCompany={handleDeleteCompany}
           onSaveAccessUser={handleSaveAccessUser}
+          onToggleAccessUserSuspended={handleToggleAccessUserSuspended}
           onDeleteAccessUser={handleDeleteAccessUser}
+          onAddPlatformMaster={handleAddPlatformMaster}
+          onTogglePlatformMasterActive={handleTogglePlatformMasterActive}
+          onDeletePlatformMaster={handleDeletePlatformMaster}
           userDisplayName={onboardingProfileName || firebaseUser?.displayName || accessProfile?.name || null}
           userPhone={onboardingProfilePhone || state.settings.phone || null}
           needsFirstLoginOnboarding={needsEmailOnboarding}

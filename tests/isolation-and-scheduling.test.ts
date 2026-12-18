@@ -18,6 +18,15 @@ import {
   STORAGE_KEY,
   verifyStaffPassword,
 } from '../src/data/defaultState.ts';
+import {
+  DEFAULT_BRAND_PRIMARY,
+  DEFAULT_BRAND_SECONDARY,
+  deriveSecondaryColor,
+  extractPaletteFromRgbaPixels,
+  getAccessibleAccentForBg,
+  getContrastRatio,
+  getContrastTextColor,
+} from '../src/utils/logoPalette.ts';
 import type { AppointmentItem, BarberAbsenceItem, BarberItem, DayHours } from '../src/types/barber.ts';
 
 test('Multi-tenant isolation: storage keys and company starter data do not leak across tenants', () => {
@@ -42,10 +51,19 @@ test('Firestore rules enforce tenant isolation and role-based access boundaries'
   const rules = fs.readFileSync(rulesPath, 'utf8');
 
   assert.match(rules, /match \/companies\/\{companyId\}/);
+  assert.match(rules, /match \/platform_masters\/\{emailKey\}/);
+  assert.match(rules, /isBootstrapMaster\(\)/);
+  assert.match(rules, /isDelegatedMaster\(\)/);
+  assert.match(rules, /isAccessUserActive\(\)/);
+  assert.match(rules, /isCompanyActive\(companyId\)/);
   assert.match(rules, /isCompanyStaff\(companyId\)/);
   assert.match(rules, /match \/staff_users\/\{userId\}/);
   assert.match(rules, /match \/whatsapp_queue\/\{msgId\}/);
   assert.match(rules, /match \/whatsapp_logs\/\{logId\}/);
+  assert.match(rules, /themeMode/);
+  assert.match(rules, /brandPrimary/);
+  assert.match(rules, /brandSecondary/);
+  assert.match(rules, /brandPalette/);
 });
 
 test('Scheduling rules: per-barber workHours, lunch breaks, absences, and overlapping services block conflicts', () => {
@@ -292,4 +310,45 @@ test('Security & helpers: PBKDF2 password hashing/verification, CSV UTF-8 BOM es
   });
   assert.match(msg, /20\/12\/2026/);
   assert.match(msg, /FSena Barber/);
+});
+
+test('Logo palette generator & WCAG contrast helpers work cleanly in dark and light themes', () => {
+  // Empty / pure white or transparent buffers fall back to default amber palette
+  const transparentPixels = new Uint8ClampedArray([
+    255, 255, 255, 0,
+    255, 255, 255, 255,
+    0, 0, 0, 255,
+  ]);
+  const fallback = extractPaletteFromRgbaPixels(transparentPixels);
+  assert.equal(fallback.primary, DEFAULT_BRAND_PRIMARY);
+  assert.equal(fallback.secondary, DEFAULT_BRAND_SECONDARY);
+
+  // Buffer dominated by deep royal blue + white background + crimson accent pixels
+  const pixels: number[] = [];
+  for (let i = 0; i < 40; i++) pixels.push(255, 255, 255, 255); // white bg ignored
+  for (let i = 0; i < 30; i++) pixels.push(30, 64, 175, 255); // royal blue primary
+  for (let i = 0; i < 15; i++) pixels.push(220, 38, 38, 255); // crimson secondary
+  const extracted = extractPaletteFromRgbaPixels(new Uint8ClampedArray(pixels));
+
+  assert.ok(extracted.palette.length >= 2);
+  // Primary should be blueish (b > r and b > g)
+  const primB = parseInt(extracted.primary.slice(5, 7), 16);
+  const primR = parseInt(extracted.primary.slice(1, 3), 16);
+  assert.ok(primB > primR, `Expected blue primary, got ${extracted.primary}`);
+
+  // Contrast text color picks white for dark blue and black for bright amber
+  assert.equal(getContrastTextColor('#1e3a8a'), '#ffffff');
+  assert.equal(getContrastTextColor('#f59e0b'), '#000000');
+
+  // Accessible accent adjustment enforces WCAG AA >= 4.5 on both Light (#ffffff) and Dark (#13151A)
+  const lightAccent = getAccessibleAccentForBg('#facc15', '#ffffff', 4.5);
+  assert.ok(getContrastRatio(lightAccent, '#ffffff') >= 4.5);
+
+  const darkAccent = getAccessibleAccentForBg('#1e3a8a', '#13151A', 4.5);
+  assert.ok(getContrastRatio(darkAccent, '#13151A') >= 4.5);
+
+  // Derived secondary stays a valid 6-char hex and differs from primary
+  const sec = deriveSecondaryColor('#2563eb');
+  assert.match(sec, /^#[0-9a-f]{6}$/);
+  assert.notEqual(sec, '#2563eb');
 });

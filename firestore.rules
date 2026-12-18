@@ -36,8 +36,18 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    function isMaster() {
+    function isBootstrapMaster() {
       return isVerifiedUser() && request.auth.token.email.lower() == 'fernandobatistasena@gmail.com';
+    }
+
+    function isDelegatedMaster() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/platform_masters/$(request.auth.token.email.lower())) &&
+        get(/databases/$(database)/documents/platform_masters/$(request.auth.token.email.lower())).data.active == true;
+    }
+
+    function isMaster() {
+      return isBootstrapMaster() || isDelegatedMaster();
     }
 
     function hasAccessDoc() {
@@ -49,8 +59,18 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/access_users/$(request.auth.token.email.lower())).data;
     }
 
+    function isAccessUserActive() {
+      return hasAccessDoc() && (!('suspended' in accessDoc()) || accessDoc().suspended != true);
+    }
+
+    function isCompanyActive(companyId) {
+      return exists(/databases/$(database)/documents/companies/$(companyId)) &&
+        (!('suspended' in get(/databases/$(database)/documents/companies/$(companyId)).data) ||
+          get(/databases/$(database)/documents/companies/$(companyId)).data.suspended != true);
+    }
+
     function isIndividualStaff() {
-      return hasAccessDoc() && accessDoc().companyId == 'individual';
+      return isAccessUserActive() && accessDoc().companyId == 'individual';
     }
 
     function isAdmin() {
@@ -60,11 +80,11 @@ service cloud.firestore {
     }
 
     function isCompanyStaff(companyId) {
-      return isMaster() || (hasAccessDoc() && accessDoc().companyId == companyId);
+      return isMaster() || (isAccessUserActive() && accessDoc().companyId == companyId && isCompanyActive(companyId));
     }
 
     function isCompanyPrincipal(companyId) {
-      return isMaster() || (hasAccessDoc() && accessDoc().companyId == companyId && accessDoc().role == 'principal');
+      return isMaster() || (isAccessUserActive() && accessDoc().companyId == companyId && accessDoc().role == 'principal' && isCompanyActive(companyId));
     }
 
     function isValidDateStr(d) {
@@ -79,16 +99,21 @@ service cloud.firestore {
       return p is string && p in ['PIX', 'Cartão Débito', 'Cartão Crédito', 'Dinheiro', 'Pix', 'Cartão'];
     }
 
+    function isValidHexColor(c) {
+      return c is string && c.size() == 7 && c.matches('^#[0-9a-fA-F]{6}$');
+    }
+
     // --- Validation Blueprints ---
     function isValidCompany(data, docId) {
       return data.keys().hasAll(['id', 'name', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'ownerEmail', 'ownerName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'ownerEmail', 'ownerName', 'suspended', 'createdAt', 'updatedAt']) &&
         data.id == docId &&
         isValidId(data.id) &&
         data.id != 'individual' &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 160)) &&
         (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120)) &&
+        (!('suspended' in data) || data.suspended is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt == request.time;
     }
@@ -98,7 +123,7 @@ service cloud.firestore {
           'id', 'email', 'name', 'companyId', 'companyName', 'role', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'email', 'name', 'companyId', 'companyName', 'role', 'createdBy', 'createdAt', 'updatedAt'
+          'id', 'email', 'name', 'companyId', 'companyName', 'role', 'suspended', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         data.id == docId &&
         isValidEmailDocId(data.id) &&
@@ -108,6 +133,21 @@ service cloud.firestore {
         (data.companyId == 'individual' || isValidId(data.companyId)) &&
         data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 120 &&
         data.role in ['principal', 'secundario'] &&
+        (!('suspended' in data) || data.suspended is bool) &&
+        (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 160)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidPlatformMaster(data, docId) {
+      return data.keys().hasAll(['id', 'email', 'name', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'email', 'name', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.id == docId &&
+        isValidEmailDocId(data.id) &&
+        data.email == docId &&
+        docId != 'fernandobatistasena@gmail.com' &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.active is bool &&
         (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 160)) &&
         data.createdAt is timestamp &&
         data.updatedAt == request.time;
@@ -120,7 +160,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'name', 'slogan', 'phone', 'logo', 'cep', 'street', 'number',
-          'neighborhood', 'city', 'state', 'mapsUrl', 'hours', 'initialized', 'updatedAt'
+          'neighborhood', 'city', 'state', 'mapsUrl', 'hours',
+          'themeMode', 'brandPrimary', 'brandSecondary', 'brandPalette',
+          'initialized', 'updatedAt'
         ]) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.slogan is string && data.slogan.size() <= 240 &&
@@ -135,6 +177,10 @@ service cloud.firestore {
         data.mapsUrl is string && data.mapsUrl.size() <= 500 &&
         data.hours is list && data.hours.size() <= 7 &&
         (data.hours.size() == 0 || data.hours[0] is map) &&
+        (!('themeMode' in data) || data.themeMode in ['dark', 'light']) &&
+        (!('brandPrimary' in data) || isValidHexColor(data.brandPrimary)) &&
+        (!('brandSecondary' in data) || isValidHexColor(data.brandSecondary)) &&
+        (!('brandPalette' in data) || (data.brandPalette is list && data.brandPalette.size() <= 8)) &&
         data.initialized is bool &&
         data.updatedAt == request.time;
     }
@@ -485,14 +531,38 @@ service cloud.firestore {
     // --- Multi-Tenant Registry & Access Control ---
 
     match /companies/{companyId} {
-      allow get: if isMaster() || (isValidId(companyId) && isCompanyStaff(companyId));
-      allow list: if isMaster() || (hasAccessDoc() && existing().id == accessDoc().companyId);
-      allow create: if isMaster() && isValidId(companyId) && isValidCompany(incoming(), companyId) &&
-        incoming().createdAt == request.time;
-      allow update: if isMaster() && isValidId(companyId) && isValidCompany(incoming(), companyId) &&
+      allow get: if isMaster() || (isValidId(companyId) && isAccessUserActive() && accessDoc().companyId == companyId);
+      allow list: if isMaster() || (isAccessUserActive() && existing().id == accessDoc().companyId);
+      allow create: if isVerifiedUser() &&
+        isValidId(companyId) &&
+        isValidCompany(incoming(), companyId) &&
+        incoming().createdAt == request.time &&
+        (
+          isMaster() ||
+          (
+            !hasAccessDoc() &&
+            !exists(/databases/$(database)/documents/platform_masters/$(request.auth.token.email.lower())) &&
+            incoming().ownerEmail == request.auth.token.email.lower() &&
+            (!('suspended' in incoming()) || incoming().suspended == false) &&
+            existsAfter(/databases/$(database)/documents/access_users/$(request.auth.token.email.lower())) &&
+            getAfter(/databases/$(database)/documents/access_users/$(request.auth.token.email.lower())).data.companyId == companyId &&
+            getAfter(/databases/$(database)/documents/access_users/$(request.auth.token.email.lower())).data.role == 'principal'
+          )
+        );
+      allow update: if isValidId(companyId) &&
+        isValidCompany(incoming(), companyId) &&
         incoming().id == existing().id &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ownerEmail', 'ownerName', 'updatedAt']);
+        (
+          (
+            isMaster() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ownerEmail', 'ownerName', 'suspended', 'updatedAt'])
+          ) ||
+          (
+            isCompanyPrincipal(companyId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+          )
+        );
       allow delete: if isMaster() && isValidId(companyId);
 
       // Isolated Company Subcollections
@@ -506,7 +576,9 @@ service cloud.firestore {
           isValidShopPublic(incoming()) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'slogan', 'phone', 'logo', 'cep', 'street', 'number',
-            'neighborhood', 'city', 'state', 'mapsUrl', 'hours', 'initialized', 'updatedAt'
+            'neighborhood', 'city', 'state', 'mapsUrl', 'hours',
+            'themeMode', 'brandPrimary', 'brandSecondary', 'brandPalette',
+            'initialized', 'updatedAt'
           ]);
         allow delete: if isMaster() && isValidId(companyId) && isValidId(docId);
       }
@@ -757,13 +829,31 @@ service cloud.firestore {
       }
     }
 
+    match /platform_masters/{emailKey} {
+      allow get: if isMaster() || (isVerifiedUser() && isValidEmailDocId(emailKey) && request.auth.token.email.lower() == emailKey);
+      allow list: if isMaster();
+      allow create: if isMaster() &&
+        isValidEmailDocId(emailKey) &&
+        isValidPlatformMaster(incoming(), emailKey) &&
+        incoming().createdAt == request.time;
+      allow update: if isMaster() &&
+        isValidEmailDocId(emailKey) &&
+        isValidPlatformMaster(incoming(), emailKey) &&
+        incoming().id == existing().id &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'active', 'updatedAt']);
+      allow delete: if isMaster() && isValidEmailDocId(emailKey) && emailKey != 'fernandobatistasena@gmail.com';
+    }
+
     match /access_users/{emailKey} {
       allow get: if isMaster() ||
         (isVerifiedUser() && isValidEmailDocId(emailKey) && request.auth.token.email.lower() == emailKey) ||
         (isValidEmailDocId(emailKey) && isCompanyPrincipal(existing().companyId));
       allow list: if isMaster() || (
-        hasAccessDoc() &&
+        isAccessUserActive() &&
         accessDoc().role == 'principal' &&
+        isCompanyActive(accessDoc().companyId) &&
         existing().companyId == accessDoc().companyId
       );
       allow create: if isVerifiedUser() &&
@@ -783,7 +873,20 @@ service cloud.firestore {
             isCompanyPrincipal(incoming().companyId) &&
             incoming().companyId != 'individual' &&
             incoming().role == 'secundario' &&
+            (!('suspended' in incoming()) || incoming().suspended == false) &&
             exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+          ) ||
+          (
+            !hasAccessDoc() &&
+            !isMaster() &&
+            !exists(/databases/$(database)/documents/platform_masters/$(emailKey)) &&
+            emailKey == request.auth.token.email.lower() &&
+            incoming().companyId != 'individual' &&
+            incoming().role == 'principal' &&
+            (!('suspended' in incoming()) || incoming().suspended == false) &&
+            !exists(/databases/$(database)/documents/companies/$(incoming().companyId)) &&
+            existsAfter(/databases/$(database)/documents/companies/$(incoming().companyId)) &&
+            getAfter(/databases/$(database)/documents/companies/$(incoming().companyId)).data.ownerEmail == emailKey
           )
         );
       allow update: if isVerifiedUser() &&
@@ -802,7 +905,7 @@ service cloud.firestore {
           )
         ) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'companyId', 'companyName', 'role', 'updatedAt'
+          'name', 'companyId', 'companyName', 'role', 'suspended', 'updatedAt'
         ]);
       allow delete: if isMaster() || (
         isValidEmailDocId(emailKey) &&
@@ -840,7 +943,9 @@ service cloud.firestore {
       allow update: if isAdmin() && isValidId(docId) && isValidShopPublic(incoming()) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'slogan', 'phone', 'logo', 'cep', 'street', 'number',
-          'neighborhood', 'city', 'state', 'mapsUrl', 'hours', 'initialized', 'updatedAt'
+          'neighborhood', 'city', 'state', 'mapsUrl', 'hours',
+          'themeMode', 'brandPrimary', 'brandSecondary', 'brandPalette',
+          'initialized', 'updatedAt'
         ]);
       allow delete: if false;
     }

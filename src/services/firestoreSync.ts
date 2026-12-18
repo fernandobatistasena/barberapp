@@ -24,6 +24,7 @@ import {
 import {
   AbsenceKind,
   AbsencePeriodType,
+  AccessSessionInfo,
   AppState,
   AppointmentItem,
   AppointmentStatus,
@@ -38,6 +39,7 @@ import {
   ExpenseItem,
   FinancialEntryItem,
   PaymentMethod,
+  PlatformMasterItem,
   ServiceItem,
   ShopSettings,
   StaffRole,
@@ -58,6 +60,12 @@ import {
   roundCurrency,
   safeStorage,
 } from '../data/defaultState';
+import {
+  DEFAULT_BRAND_PRIMARY,
+  DEFAULT_BRAND_SECONDARY,
+  DEFAULT_THEME_MODE,
+  normalizeHexColor,
+} from '../utils/logoPalette';
 
 export interface BusySlotItem {
   id: string;
@@ -171,6 +179,14 @@ function sanitizeDuration(val: number | undefined): number {
 }
 
 export function serializeShopPublic(settings: ShopSettings) {
+  const brandPrimary = normalizeHexColor(settings.brandPrimary, DEFAULT_BRAND_PRIMARY);
+  const brandSecondary = normalizeHexColor(settings.brandSecondary, DEFAULT_BRAND_SECONDARY);
+  const palette = Array.isArray(settings.brandPalette)
+    ? settings.brandPalette
+        .map((c) => normalizeHexColor(c, ''))
+        .filter((c) => /^#[0-9a-f]{6}$/.test(c))
+        .slice(0, 8)
+    : [brandPrimary, brandSecondary];
   return {
     name: clampStr(settings.name.trim() || 'FSena Barber', 120),
     slogan: clampStr(settings.slogan, 240),
@@ -184,6 +200,10 @@ export function serializeShopPublic(settings: ShopSettings) {
     state: clampStr(settings.state, 10),
     mapsUrl: clampStr(settings.mapsUrl, 500),
     hours: Array.isArray(settings.hours) ? settings.hours.slice(0, 7) : [],
+    themeMode: settings.themeMode === 'light' ? 'light' : DEFAULT_THEME_MODE,
+    brandPrimary,
+    brandSecondary,
+    brandPalette: palette.length > 0 ? palette : [brandPrimary, brandSecondary],
     initialized: true,
     updatedAt: serverTimestamp(),
   };
@@ -967,6 +987,12 @@ export function subscribePublicCloudData(
           state: String(d.state || ''),
           mapsUrl: String(d.mapsUrl || ''),
           hours: Array.isArray(d.hours) ? d.hours : [],
+          themeMode: d.themeMode === 'light' ? 'light' : d.themeMode === 'dark' ? 'dark' : undefined,
+          brandPrimary: typeof d.brandPrimary === 'string' ? normalizeHexColor(d.brandPrimary, DEFAULT_BRAND_PRIMARY) : undefined,
+          brandSecondary: typeof d.brandSecondary === 'string' ? normalizeHexColor(d.brandSecondary, DEFAULT_BRAND_SECONDARY) : undefined,
+          brandPalette: Array.isArray(d.brandPalette)
+            ? (d.brandPalette as unknown[]).map((c) => normalizeHexColor(String(c), '')).filter(Boolean).slice(0, 8)
+            : undefined,
         },
         Boolean(d.initialized)
       );
@@ -1474,6 +1500,7 @@ export function subscribeCompanies(
           name: String(d.name || 'Empresa'),
           ownerEmail: typeof d.ownerEmail === 'string' ? d.ownerEmail : undefined,
           ownerName: typeof d.ownerName === 'string' ? d.ownerName : undefined,
+          suspended: Boolean(d.suspended),
         };
       });
       items.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
@@ -1519,6 +1546,7 @@ export function subscribeAccessUsers(
             companyId: String(d.companyId || INDIVIDUAL_TENANT_ID),
             companyName: String(d.companyName || 'Individual'),
             role: (d.role === 'principal' ? 'principal' : 'secundario') as CompanyUserRole,
+            suspended: Boolean(d.suspended),
             createdBy: typeof d.createdBy === 'string' ? d.createdBy : undefined,
           };
         })
@@ -1529,6 +1557,98 @@ export function subscribeAccessUsers(
     },
     (error) => handleFirestoreError(error, OperationType.LIST, 'access_users')
   );
+}
+
+const selfOnboardInFlight = new Map<string, Promise<AccessSessionInfo>>();
+
+export async function provisionSelfOnboardCompanyInCloud(params: {
+  email: string;
+  ownerName?: string;
+}): Promise<AccessSessionInfo> {
+  const emailLower = String(params.email || '').trim().toLowerCase();
+  if (!isValidEmailAddress(emailLower)) {
+    throw new Error('E-mail Google inválido para auto-cadastro.');
+  }
+
+  const pending = selfOnboardInFlight.get(emailLower);
+  if (pending) return pending;
+
+  const task = (async (): Promise<AccessSessionInfo> => {
+    const accessRef = doc(db, 'access_users', emailLower);
+    const existingSnap = await getDoc(accessRef);
+    if (existingSnap.exists()) {
+      const d = existingSnap.data();
+      if (d.suspended === true) {
+        throw new Error('Seu acesso foi suspenso pelo administrador.');
+      }
+      return {
+        role: d.role === 'principal' ? 'principal' : 'secundario',
+        companyId: String(d.companyId || INDIVIDUAL_TENANT_ID),
+        companyName: String(d.companyName || 'Empresa'),
+        email: emailLower,
+        name: String(d.name || params.ownerName || emailLower),
+      };
+    }
+
+    const cleanOwnerName = clampStr(
+      String(params.ownerName || '').trim() || emailLower.split('@')[0],
+      120
+    );
+    const firstName = cleanOwnerName.split(/\s+/)[0] || cleanOwnerName;
+    const companyName = clampStr(`Barbearia de ${firstName}`, 120);
+    const companyId = sanitizeFirestoreId(
+      `emp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      'emp'
+    );
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'companies', companyId), {
+      id: companyId,
+      name: companyName,
+      ownerEmail: emailLower,
+      ownerName: cleanOwnerName,
+      suspended: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(accessRef, {
+      id: emailLower,
+      email: emailLower,
+      name: cleanOwnerName,
+      companyId,
+      companyName,
+      role: 'principal',
+      suspended: false,
+      createdBy: 'self-onboard',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `companies/${companyId}`);
+    }
+
+    const starterState = createCompanyStarterState(companyName, cleanOwnerName);
+    safeStorage.set(getTenantStorageKey(companyId), JSON.stringify(starterState));
+    await seedCloudFromState(starterState, companyId);
+
+    return {
+      role: 'principal',
+      companyId,
+      companyName,
+      email: emailLower,
+      name: cleanOwnerName,
+    };
+  })();
+
+  selfOnboardInFlight.set(emailLower, task);
+  try {
+    return await task;
+  } finally {
+    selfOnboardInFlight.delete(emailLower);
+  }
 }
 
 export async function createIsolatedCompanyInCloud(params: {
@@ -1564,6 +1684,7 @@ export async function createIsolatedCompanyInCloud(params: {
   const companyDoc: Record<string, unknown> = {
     id: companyId,
     name: cleanName,
+    suspended: false,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -1581,6 +1702,7 @@ export async function createIsolatedCompanyInCloud(params: {
       companyId,
       companyName: cleanName,
       role: 'principal',
+      suspended: false,
       createdBy: clampStr(params.createdByEmail.toLowerCase(), 160),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1602,7 +1724,43 @@ export async function createIsolatedCompanyInCloud(params: {
     name: cleanName,
     ownerEmail: cleanOwnerEmail || undefined,
     ownerName: cleanOwnerName || undefined,
+    suspended: false,
   };
+}
+
+export async function toggleCompanySuspendedInCloud(
+  companyId: string,
+  suspended: boolean
+): Promise<void> {
+  const safeId = sanitizeFirestoreId(companyId, 'emp');
+  if (!safeId || safeId === INDIVIDUAL_TENANT_ID) return;
+  const path = `companies/${safeId}`;
+  try {
+    await updateDoc(doc(db, 'companies', safeId), {
+      suspended: Boolean(suspended),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateCompanyNameInCloud(
+  companyId: string,
+  name: string
+): Promise<void> {
+  const safeId = sanitizeFirestoreId(companyId, 'emp');
+  const cleanName = clampStr(name.trim(), 120);
+  if (!safeId || safeId === INDIVIDUAL_TENANT_ID || !cleanName) return;
+  const path = `companies/${safeId}`;
+  try {
+    await updateDoc(doc(db, 'companies', safeId), {
+      name: cleanName,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function deleteCompanyFromCloud(
@@ -1704,6 +1862,7 @@ export async function upsertAccessUserInCloud(params: {
         companyId: targetCompanyId,
         companyName: cleanCompanyName,
         role: params.role,
+        suspended: false,
         createdBy: clampStr(params.createdByEmail.toLowerCase(), 160),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1714,10 +1873,123 @@ export async function upsertAccessUserInCloud(params: {
   }
 }
 
+export async function toggleAccessUserSuspendedInCloud(
+  email: string,
+  suspended: boolean
+): Promise<void> {
+  const emailLower = email.trim().toLowerCase();
+  if (!isValidEmailAddress(emailLower) || emailLower === OWNER_ADMIN_EMAIL) return;
+  const path = `access_users/${emailLower}`;
+  try {
+    await updateDoc(doc(db, 'access_users', emailLower), {
+      suspended: Boolean(suspended),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function deleteAccessUserFromCloud(email: string): Promise<void> {
   const emailLower = email.trim().toLowerCase();
   if (!isValidEmailAddress(emailLower) || emailLower === OWNER_ADMIN_EMAIL) return;
   await deleteSingleDoc(`access_users/${emailLower}`);
+}
+
+export function subscribePlatformMasters(
+  isMaster: boolean,
+  onData: (masters: PlatformMasterItem[]) => void
+): Unsubscribe {
+  if (!isMaster) {
+    onData([]);
+    return () => {};
+  }
+  const q = query(collection(db, 'platform_masters'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: PlatformMasterItem[] = snap.docs
+        .map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: String(d.id || docSnap.id),
+            email: String(d.email || docSnap.id).toLowerCase(),
+            name: String(d.name || ''),
+            active: Boolean(d.active),
+            createdBy: typeof d.createdBy === 'string' ? d.createdBy : undefined,
+          };
+        })
+        .filter((m) => m.email !== OWNER_ADMIN_EMAIL);
+
+      items.sort((a, b) => a.email.localeCompare(b.email, 'pt-BR'));
+      onData(items);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, 'platform_masters')
+  );
+}
+
+export async function upsertPlatformMasterInCloud(params: {
+  email: string;
+  name?: string;
+  createdByEmail: string;
+}): Promise<void> {
+  const emailLower = String(params.email || '').trim().toLowerCase();
+  if (!isValidEmailAddress(emailLower)) {
+    throw new Error('Informe um e-mail Google válido para o novo Master.');
+  }
+  if (emailLower === OWNER_ADMIN_EMAIL) {
+    throw new Error('O Proprietário Bootstrap já é Master permanente.');
+  }
+
+  const cleanName = clampStr(String(params.name || '').trim() || 'Master da Plataforma', 120);
+  const masterRef = doc(db, 'platform_masters', emailLower);
+  const path = `platform_masters/${emailLower}`;
+
+  try {
+    const existingSnap = await getDoc(masterRef);
+    if (existingSnap.exists()) {
+      await updateDoc(masterRef, {
+        name: cleanName,
+        active: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(masterRef, {
+        id: emailLower,
+        email: emailLower,
+        name: cleanName,
+        active: true,
+        createdBy: clampStr(params.createdByEmail.toLowerCase(), 160),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function togglePlatformMasterActiveInCloud(
+  email: string,
+  active: boolean
+): Promise<void> {
+  const emailLower = String(email || '').trim().toLowerCase();
+  if (!isValidEmailAddress(emailLower) || emailLower === OWNER_ADMIN_EMAIL) return;
+  const path = `platform_masters/${emailLower}`;
+  try {
+    await updateDoc(doc(db, 'platform_masters', emailLower), {
+      active: Boolean(active),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePlatformMasterFromCloud(email: string): Promise<void> {
+  const emailLower = String(email || '').trim().toLowerCase();
+  if (!isValidEmailAddress(emailLower) || emailLower === OWNER_ADMIN_EMAIL) return;
+  await deleteSingleDoc(`platform_masters/${emailLower}`);
 }
 
 export interface UserOnboardingProfile {

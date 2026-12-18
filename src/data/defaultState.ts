@@ -286,6 +286,10 @@ export function createDefaultState(): AppState {
       adminUser: 'admin',
       adminPass: '1234',
       hours,
+      themeMode: 'dark',
+      brandPrimary: '#f59e0b',
+      brandSecondary: '#b45309',
+      brandPalette: ['#f59e0b', '#b45309'],
     },
     services: [
       { id: 's1', name: 'Corte Degradê / Social', price: 40, duration: 30, desc: 'Acabamento na navalha e finalização com pomada.' },

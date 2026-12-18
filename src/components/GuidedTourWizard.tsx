@@ -225,23 +225,26 @@ export function BarberAppOnboardingModal({
   return (
     <div
       id="modal-barberapp-onboarding"
-      className="fixed inset-0 z-[75] bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-[75] bg-slate-900/65 dark:bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
     >
-      <div className="card-surface rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl border border-amber-500/40 fade-in space-y-6 relative overflow-hidden">
+      <div className="card-surface rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl brand-border fade-in space-y-6 relative overflow-hidden">
         {/* Glow decorativo */}
-        <div className="pointer-events-none absolute -top-24 -right-24 w-48 h-48 rounded-full bg-amber-500/15 blur-3xl" />
+        <div
+          className="pointer-events-none absolute -top-24 -right-24 w-48 h-48 rounded-full blur-3xl opacity-25"
+          style={{ background: 'var(--brand-primary)' }}
+        />
 
         {/* Cabeçalho */}
         <div className="flex items-center justify-between gap-3 relative">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl gold-gradient text-black flex items-center justify-center font-bold shadow-md shadow-amber-500/20 shrink-0">
+            <div className="w-10 h-10 rounded-xl gold-gradient flex items-center justify-center font-bold shadow-md shrink-0">
               <i className="fa-solid fa-scissors" />
             </div>
             <div>
-              <span className="text-[11px] uppercase tracking-wider font-bold text-amber-400 block">
+              <span className="text-[11px] uppercase tracking-wider font-bold brand-text block">
                 BarberApp · Primeiro Acesso ({step}/2)
               </span>
-              <p className="text-xs text-gray-400">
+              <p className="text-xs text-slate-500 dark:text-gray-400">
                 {step === 1 ? 'Seu cadastro inicial' : 'Tudo pronto para começar'}
               </p>
             </div>
@@ -249,14 +252,14 @@ export function BarberAppOnboardingModal({
           <button
             type="button"
             onClick={onSkipAll}
-            className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-semibold text-gray-300 hover:text-white transition cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/5 dark:hover:bg-white/10 text-xs font-semibold text-slate-700 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white transition cursor-pointer"
           >
             Pular
           </button>
         </div>
 
         {/* Barra de Progresso */}
-        <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+        <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
           <div
             className="h-full gold-gradient transition-all duration-300"
             style={{ width: step === 1 ? '50%' : '100%' }}
@@ -267,19 +270,19 @@ export function BarberAppOnboardingModal({
         {step === 1 && (
           <form onSubmit={(e) => void handleSubmitStep1(e)} className="space-y-4 fade-in">
             <div>
-              <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
                 Que bom ter você por aqui!
               </h2>
-              <p className="text-xs sm:text-sm text-gray-400 mt-1">
-                Para personalizar seu acesso inicial ao <strong className="text-amber-400">BarberApp</strong>, confirme apenas seu nome e telefone.
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-gray-400 mt-1">
+                Para personalizar seu acesso inicial ao <strong className="brand-text">BarberApp</strong>, confirme apenas seu nome e telefone.
               </p>
             </div>
 
             {userEmail && (
-              <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center gap-2.5 text-xs text-emerald-300">
-                <i className="fa-brands fa-google text-emerald-400 shrink-0" />
+              <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center gap-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+                <i className="fa-brands fa-google text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span className="truncate">
-                  E-mail conectado: <strong className="text-white">{userEmail}</strong>
+                  E-mail conectado: <strong className="text-slate-900 dark:text-white">{userEmail}</strong>
                 </span>
               </div>
             )}
@@ -288,7 +291,7 @@ export function BarberAppOnboardingModal({
               <div>
                 <label
                   htmlFor="onb-owner-name"
-                  className="block text-xs font-semibold text-gray-300 mb-1.5"
+                  className="block text-xs font-semibold text-slate-700 dark:text-gray-300 mb-1.5"
                 >
                   Seu Nome Completo *
                 </label>
@@ -303,14 +306,14 @@ export function BarberAppOnboardingModal({
                     if (errorMsg) setErrorMsg('');
                   }}
                   placeholder="Digite seu nome"
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-amber-500"
+                  className="w-full app-inset rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-white brand-focus"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="onb-owner-phone"
-                  className="block text-xs font-semibold text-gray-300 mb-1.5"
+                  className="block text-xs font-semibold text-slate-700 dark:text-gray-300 mb-1.5"
                 >
                   Seu Telefone / WhatsApp *
                 </label>
@@ -324,13 +327,13 @@ export function BarberAppOnboardingModal({
                     if (errorMsg) setErrorMsg('');
                   }}
                   placeholder="(38) 99999-9999"
-                  className="w-full bg-[#0B0C0E] border border-white/15 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-amber-500"
+                  className="w-full app-inset rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-white brand-focus"
                 />
               </div>
             </div>
 
             {errorMsg && (
-              <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-xl px-3.5 py-2.5">
+              <p className="text-xs text-red-600 dark:text-red-400 bg-red-500/10 border border-red-500/30 rounded-xl px-3.5 py-2.5">
                 {errorMsg}
               </p>
             )}
@@ -338,7 +341,7 @@ export function BarberAppOnboardingModal({
             <button
               type="submit"
               disabled={saving}
-              className="w-full py-3.5 px-6 rounded-xl gold-gradient text-black font-bold text-sm shadow-lg shadow-amber-500/20 hover:brightness-110 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              className="w-full py-3.5 px-6 rounded-xl gold-gradient font-bold text-sm shadow-lg hover:brightness-110 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
             >
               <span>{saving ? 'Salvando...' : 'Continuar para Boas-Vindas'}</span>
               <i className="fa-solid fa-arrow-right" />
@@ -350,28 +353,31 @@ export function BarberAppOnboardingModal({
         {step === 2 && (
           <div className="space-y-5 fade-in text-center">
             <div className="relative mx-auto w-16 h-16">
-              <span className="absolute inset-0 rounded-2xl bg-amber-400/30 animate-ping" />
-              <div className="relative w-16 h-16 rounded-2xl gold-gradient text-black flex items-center justify-center text-2xl shadow-lg shadow-amber-500/30">
+              <span
+                className="absolute inset-0 rounded-2xl opacity-30 animate-ping"
+                style={{ background: 'var(--brand-primary)' }}
+              />
+              <div className="relative w-16 h-16 rounded-2xl gold-gradient flex items-center justify-center text-2xl shadow-lg">
                 <i className="fa-solid fa-heart" />
               </div>
             </div>
 
             <div className="space-y-2.5">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
                 <i className="fa-solid fa-check" /> Cadastro concluído!
               </span>
-              <h2 className="font-display text-2xl sm:text-3xl font-bold text-white leading-tight">
-                Bem-vindo ao <span className="text-amber-400">BarberApp</span>
+              <h2 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white leading-tight">
+                Bem-vindo ao <span className="brand-text">BarberApp</span>
                 {firstName ? `, ${firstName}` : ''}!
               </h2>
             </div>
 
-            <div className="rounded-2xl bg-[#0B0C0E] border border-amber-500/25 p-5 text-xs sm:text-sm text-gray-200 leading-relaxed space-y-2.5 text-left">
+            <div className="rounded-2xl app-inset brand-border p-5 text-xs sm:text-sm text-slate-700 dark:text-gray-200 leading-relaxed space-y-2.5 text-left">
               <p>
-                Obrigado de coração por escolher o <strong className="text-amber-400">BarberApp</strong>!
+                Obrigado de coração por escolher o <strong className="brand-text">BarberApp</strong>!
                 Cada corte transforma o dia dos seus clientes, e este sistema nasceu para ajudar você a cuidar da sua barbearia e da sua agenda com leveza, clareza e praticidade.
               </p>
-              <p className="text-emerald-300 font-medium">
+              <p className="text-emerald-700 dark:text-emerald-300 font-medium">
                 Ainda não definiu o nome da sua empresa? Sem problema! Quando escolher, é só atualizar em <strong>Configurações</strong>. Agora vamos dar um passeio rápido piscando nos botões principais para você dominar tudo em 1 minuto!
               </p>
             </div>
@@ -380,14 +386,14 @@ export function BarberAppOnboardingModal({
               <button
                 type="button"
                 onClick={onSkipAll}
-                className="sm:w-40 py-3 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-gray-200 text-xs sm:text-sm font-semibold transition cursor-pointer"
+                className="sm:w-40 py-3 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/15 text-slate-700 dark:text-gray-200 text-xs sm:text-sm font-semibold transition cursor-pointer"
               >
                 Ir para o Painel
               </button>
               <button
                 type="button"
                 onClick={onStartSpotlightTour}
-                className="flex-1 py-3 px-5 rounded-xl gold-gradient text-black font-bold text-sm shadow-lg shadow-amber-500/25 hover:brightness-110 transition flex items-center justify-center gap-2 cursor-pointer"
+                className="flex-1 py-3 px-5 rounded-xl gold-gradient font-bold text-sm shadow-lg hover:brightness-110 transition flex items-center justify-center gap-2 cursor-pointer"
               >
                 <i className="fa-solid fa-wand-magic-sparkles" /> Iniciar Tour Pelas Páginas
               </button>
@@ -566,13 +572,28 @@ export function BarberAppFieldTourOverlay({
           }}
         >
           {/* Ping wave effect ("piscando em cima do botão") */}
-          <span className="absolute -inset-1.5 rounded-2xl border-2 border-amber-400/80 animate-ping" />
-          {/* Steady bright golden border */}
-          <div className="w-full h-full rounded-2xl border-2 border-amber-400 shadow-[0_0_28px_rgba(245,158,11,0.85)]" />
+          <span
+            className="absolute -inset-1.5 rounded-2xl border-2 opacity-80 animate-ping"
+            style={{ borderColor: 'var(--brand-primary)' }}
+          />
+          {/* Steady bright brand border */}
+          <div
+            className="w-full h-full rounded-2xl border-2"
+            style={{
+              borderColor: 'var(--brand-primary)',
+              boxShadow: '0 0 28px var(--brand-glow)',
+            }}
+          />
           {/* Top-right pulsing beacon badge */}
           <span className="absolute -top-2.5 -right-2 flex h-5 w-5 items-center justify-center">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-85" />
-            <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-amber-400 border-2 border-black shadow" />
+            <span
+              className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-85"
+              style={{ background: 'var(--brand-primary)' }}
+            />
+            <span
+              className="relative inline-flex rounded-full h-3.5 w-3.5 border-2 border-black shadow"
+              style={{ background: 'var(--brand-primary)' }}
+            />
           </span>
         </div>
       )}
@@ -589,8 +610,17 @@ export function BarberAppFieldTourOverlay({
             height: navRect.height + 6,
           }}
         >
-          <span className="absolute -inset-1 rounded-xl border border-amber-400/70 animate-pulse" />
-          <div className="w-full h-full rounded-xl border border-amber-400/90 shadow-[0_0_16px_rgba(245,158,11,0.55)]" />
+          <span
+            className="absolute -inset-1 rounded-xl border opacity-70 animate-pulse"
+            style={{ borderColor: 'var(--brand-primary)' }}
+          />
+          <div
+            className="w-full h-full rounded-xl border"
+            style={{
+              borderColor: 'var(--brand-primary)',
+              boxShadow: '0 0 16px var(--brand-glow)',
+            }}
+          />
         </div>
       )}
 
@@ -599,58 +629,64 @@ export function BarberAppFieldTourOverlay({
         id="barberapp-field-tour"
         className={`fixed inset-0 z-[70] flex ${cardVerticalClass} justify-center p-4 pointer-events-none`}
       >
-        <div className="pointer-events-auto card-surface rounded-3xl max-w-md w-full p-6 shadow-2xl border-2 border-amber-500/60 bg-[#13151A]/95 backdrop-blur-xl space-y-4 fade-in relative">
+        <div className="pointer-events-auto card-surface rounded-3xl max-w-md w-full p-6 shadow-2xl border-2 brand-border bg-white/95 dark:bg-[#13151A]/95 backdrop-blur-xl space-y-4 fade-in relative">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl gold-gradient text-black flex items-center justify-center font-bold shrink-0 shadow-md shadow-amber-500/20">
+              <div className="w-10 h-10 rounded-xl gold-gradient flex items-center justify-center font-bold shrink-0 shadow-md">
                 <i className="fa-solid fa-compass" />
               </div>
               <div className="min-w-0">
-                <span className="text-[11px] uppercase tracking-wider font-bold text-amber-400 block">
+                <span className="text-[11px] uppercase tracking-wider font-bold brand-text block">
                   Tour Guiado · Passo {safeIdx + 1} de {steps.length}
                 </span>
-                <h4 className="font-bold text-white text-base leading-snug">{current.title}</h4>
+                <h4 className="font-bold text-slate-900 dark:text-white text-base leading-snug">{current.title}</h4>
               </div>
             </div>
             <button
               type="button"
               onClick={onFinish}
-              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-gray-300 hover:text-white cursor-pointer shrink-0"
+              className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/15 text-[11px] font-semibold text-slate-700 hover:text-slate-900 dark:text-gray-300 dark:hover:text-white cursor-pointer shrink-0"
             >
               Pular Tour
             </button>
           </div>
 
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] font-semibold text-amber-300">
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full brand-pill text-[11px] font-semibold">
             <span className="relative flex h-2.5 w-2.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-400" />
+              <span
+                className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75"
+                style={{ background: 'var(--brand-primary)' }}
+              />
+              <span
+                className="relative inline-flex rounded-full h-2.5 w-2.5"
+                style={{ background: 'var(--brand-primary)' }}
+              />
             </span>
             <span>Piscando em destaque: {current.actionLabel}</span>
           </div>
 
           <div className="space-y-2.5">
-            <p className="text-xs font-semibold text-white">{current.subtitle}</p>
-            <p className="text-xs sm:text-sm text-gray-300 leading-relaxed">{current.description}</p>
+            <p className="text-xs font-semibold text-slate-900 dark:text-white">{current.subtitle}</p>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-gray-300 leading-relaxed">{current.description}</p>
             <div className="space-y-1.5 pt-1">
               {current.fields.map((f) => (
                 <div
                   key={f.label}
-                  className="p-2.5 rounded-xl bg-[#0B0C0E] border border-white/10 text-xs flex flex-col gap-0.5"
+                  className="p-2.5 rounded-xl app-inset text-xs flex flex-col gap-0.5"
                 >
-                  <span className="font-bold text-amber-400">{f.label}</span>
-                  <span className="text-gray-400 text-[11px]">{f.tip}</span>
+                  <span className="font-bold brand-text">{f.label}</span>
+                  <span className="text-slate-500 dark:text-gray-400 text-[11px]">{f.tip}</span>
                 </div>
               ))}
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2 pt-3 border-t border-white/10">
+          <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-white/10">
             <button
               type="button"
               disabled={isFirst}
               onClick={onPrev}
-              className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
+              className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/15 disabled:opacity-40 text-xs font-semibold text-slate-800 dark:text-white cursor-pointer"
             >
               <i className="fa-solid fa-arrow-left mr-1" /> Anterior
             </button>
@@ -659,8 +695,9 @@ export function BarberAppFieldTourOverlay({
                 <span
                   key={st.tab}
                   className={`h-1.5 rounded-full transition-all ${
-                    idx === safeIdx ? 'w-4 bg-amber-400' : 'w-1.5 bg-white/20'
+                    idx === safeIdx ? 'w-4' : 'w-1.5 bg-slate-300 dark:bg-white/20'
                   }`}
+                  style={idx === safeIdx ? { background: 'var(--brand-primary)' } : undefined}
                 />
               ))}
             </div>
@@ -668,7 +705,7 @@ export function BarberAppFieldTourOverlay({
               <button
                 type="button"
                 onClick={onFinish}
-                className="px-4 py-2.5 rounded-xl gold-gradient text-black font-bold text-xs cursor-pointer shadow-md shadow-amber-500/20"
+                className="px-4 py-2.5 rounded-xl gold-gradient font-bold text-xs cursor-pointer shadow-md"
               >
                 Concluir Tour <i className="fa-solid fa-check ml-1" />
               </button>
@@ -676,7 +713,7 @@ export function BarberAppFieldTourOverlay({
               <button
                 type="button"
                 onClick={onNext}
-                className="px-4 py-2.5 rounded-xl gold-gradient text-black font-bold text-xs cursor-pointer shadow-md shadow-amber-500/20"
+                className="px-4 py-2.5 rounded-xl gold-gradient font-bold text-xs cursor-pointer shadow-md"
               >
                 Próximo <i className="fa-solid fa-arrow-right ml-1" />
               </button>

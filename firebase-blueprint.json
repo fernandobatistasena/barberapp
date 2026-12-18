@@ -53,6 +53,23 @@
         "hours": {
           "type": "array"
         },
+        "themeMode": {
+          "type": "string",
+          "enum": ["dark", "light"]
+        },
+        "brandPrimary": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "maxLength": 7
+        },
+        "brandSecondary": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "maxLength": 7
+        },
+        "brandPalette": {
+          "type": "array"
+        },
         "initialized": {
           "type": "boolean"
         },
@@ -872,6 +889,9 @@
           "type": "string",
           "maxLength": 120
         },
+        "suspended": {
+          "type": "boolean"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -915,6 +935,9 @@
           "type": "string",
           "enum": ["principal", "secundario"]
         },
+        "suspended": {
+          "type": "boolean"
+        },
         "createdBy": {
           "type": "string",
           "maxLength": 160
@@ -929,6 +952,43 @@
         }
       },
       "required": ["id", "email", "name", "companyId", "companyName", "role", "createdAt", "updatedAt"]
+    },
+    "PlatformMaster": {
+      "title": "PlatformMaster",
+      "description": "Delegated platform-wide Master administrator authorized by Google email.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "email", "name", "active", "createdAt", "updatedAt"]
     },
     "StaffUser": {
       "title": "StaffUser",
@@ -1029,6 +1089,10 @@
     "/access_users/{emailKey}": {
       "schema": { "$ref": "#/entities/AccessUser" },
       "description": "Role-based Gmail access registry scoped per company."
+    },
+    "/platform_masters/{emailKey}": {
+      "schema": { "$ref": "#/entities/PlatformMaster" },
+      "description": "Delegated platform-wide Master administrators."
     },
     "/shop_public/{docId}": {
       "schema": { "$ref": "#/entities/ShopPublic" },
